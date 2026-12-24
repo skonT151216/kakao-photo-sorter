@@ -21,7 +21,7 @@ class Api(QObject):
         for j, f in enumerate(it['files']):
             b, e = os.path.splitext(f); p = os.path.join(RECV, f); k = 0
             while os.path.exists(p): k += 1; p = os.path.join(RECV, '%s (%d)%s' % (b, k, e))
-            if e == '.mp4': open(p, 'wb').write(('video %d' % i).encode() * 5000)
+            if e == '.mp4': open(p, 'wb').write(f.encode() * 5000)
             else: q = QImage(80, 60, QImage.Format_RGB32); q.fill(QColor((i * 50 + 20) % 255, j * 40 % 255, 90)); q.save(p, 'JPG' if e == '.jpg' else None)
         LOG.write('saved %d\n' % i); return len(it['files'])
 F = {
