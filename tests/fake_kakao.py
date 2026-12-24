@@ -22,9 +22,11 @@ Window {
     delegate: Rectangle { width: 330; height: 70; border.width: 1; property string nm: index == TARGET ? "시험방 하나" : index == TARGET + 9 ? "시험방 하나 뒤풀이" : "다른 방 " + index
       Accessible.role: Accessible.ListItem; Accessible.name: "팀채팅, " + nm + ", 41명, 사진을 보냈습니다"; Accessible.onPressAction: {}
       Text { text: nm }
-      MouseArea { anchors.fill: parent; onDoubleClicked: { main.room = nm; roomWin.visible = true } } } }
+      MouseArea { anchors.fill: parent; onPressed: console.log('press', index, mouseX, mouseY); onDoubleClicked: { console.log('double', index); main.room = nm; roomWin.show() } } } }
   Window { id: roomWin; visible: false; width: 300; height: 300; x: 500; y: 40; title: main.room }
 }'''
+from PySide6.QtCore import qInstallMessageHandler
+LOG = open(os.path.join(os.environ['TEMP'], 'fake.log'), 'w', encoding='utf-8', buffering=1); qInstallMessageHandler(lambda t, c, m: LOG.write(m + '\n'))
 a = sys.argv[1:]; QML = QML.replace('TARGET', a[0]).replace('START_MIN', 'true' if 'min' in a else 'false').replace('START_ALL', 'false' if 'filter' in a else 'true')
 g = QGuiApplication(sys.argv); e = QQmlApplicationEngine(); e.loadData(QML.encode())
 sys.exit(1 if not e.rootObjects() else g.exec())

@@ -11,6 +11,7 @@ New-Item -ItemType Directory -Force $HomeDir | Out-Null
 function UseRoom($n) {
   $script:RoomName = $n
   $script:RoomItemRx = '^(?:[^,]{1,10}, )?' + [regex]::Escape($n) + '(,| |$)'
+  $script:RoomExactRx = '^(?:[^,]{1,10}, )?' + [regex]::Escape($n) + '(,|$)'
   $script:RoomTitleRx = '^(?:[^,]{1,10}, )?' + [regex]::Escape($n) + '$'
   $script:RoomSafe = $n -replace '[\\/:*?"<>|]', '_'
   $script:RoomDir = Join-Path $Keep $script:RoomSafe
@@ -169,7 +170,9 @@ function OpenRoom {
   for ($k = 0; $k -lt 250; $k++) {
     $items = RoomItems $main; $wr = $main.Current.BoundingRectangle
     foreach ($e in $items) { $seen[$e.Current.Name] = 1 }
-    $hit = @($items | Where-Object { $_.Current.Name -match $RoomItemRx })
+    # 이름 바로 뒤가 쉼표인 것(정확히 같은 이름)을 먼저, 없을 때만 띄어쓰기로 이어지는 것을 봄
+    $hit = @($items | Where-Object { $_.Current.Name -match $RoomExactRx })
+    if (-not $hit.Count) { $hit = @($items | Where-Object { $_.Current.Name -match $RoomItemRx }) }
     if ($hit.Count -gt 1) { throw '같은 이름의 방이 여러 개라 중단' }
     if ($hit.Count -eq 1) {
       $near++; $r = $hit[0].Current.BoundingRectangle; $mid = $r.Y + $r.Height / 2
@@ -186,7 +189,7 @@ function OpenRoom {
     if (MoveList $main 'down') { $moves++ } else { $end = $true }
   }
   $wr = $main.Current.BoundingRectangle
-  throw "채팅 목록에서 '$RoomName' 방을 찾지 못함 (방 이름이 바뀌었다면 설정에서 고쳐 주세요) [본 방 $($seen.Count)개, 이동 $moves번, 걸침 $near번, 창 $([int]$wr.Width)x$([int]$wr.Height), 배율 $([Math]::Round($dk * 200))%]"
+  throw "채팅 목록에서 '$RoomName' 방을 찾지 못함 (방 이름이 바뀌었다면 설정에서 고쳐 주세요) [본 방 $($seen.Count)개, 이동 $($moves)번, 걸침 $($near)번, 창 $([int]$wr.Width)x$([int]$wr.Height), 배율 $([Math]::Round($dk * 200))%]"
 }
 
 function CloseLeftovers {
