@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import core
 
-NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.0.1'
+NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.0.2'
 F = '맑은 고딕' if os.name == 'nt' else 'Noto Sans CJK KR'
 BG, INK, SUB, LINE, BLUE, RED = '#ffffff', '#1f2328', '#5f6771', '#d9dde2', '#1a5fb4', '#b3261e'
 DAYS = '월화수목금토일'
@@ -69,7 +69,7 @@ def installed_here(): return not getattr(sys, 'frozen', False) or os.path.normca
 def install():
     import shutil, winreg
     os.makedirs(INSTALL, exist_ok=True); shutil.copyfile(sys.executable, EXE + '.new'); os.replace(EXE + '.new', EXE)
-    ps("$w = New-Object -ComObject WScript.Shell; foreach ($d in 'Desktop','Programs') { $l = $w.CreateShortcut((Join-Path ([Environment]::GetFolderPath($d)) '%s.lnk')); $l.TargetPath = '%s'; $l.WorkingDirectory = '%s'; $l.Save() }" % (NAME, EXE.replace("'", "''"), INSTALL.replace("'", "''")))
+    ps("$w = New-Object -ComObject WScript.Shell; foreach ($d in 'Desktop','Programs') { $f = [Environment]::GetFolderPath($d); $k = Join-Path $f 'KakaoPhotoSorter_tmp.lnk'; $l = $w.CreateShortcut($k); $l.TargetPath = '%s'; $l.WorkingDirectory = '%s'; $l.Save(); Move-Item -LiteralPath $k (Join-Path $f '%s.lnk') -Force }" % (EXE.replace("'", "''"), INSTALL.replace("'", "''"), NAME)   # 바로 가기는 영문 이름으로 만든 뒤 한글로 바꿈)
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REG) as k:
         for n, v in (('DisplayName', NAME), ('DisplayVersion', VERSION), ('DisplayIcon', EXE), ('InstallLocation', INSTALL), ('UninstallString', '"%s" --uninstall' % EXE)): winreg.SetValueEx(k, n, 0, winreg.REG_SZ, v)
         for n in ('NoModify', 'NoRepair'): winreg.SetValueEx(k, n, 0, winreg.REG_DWORD, 1)

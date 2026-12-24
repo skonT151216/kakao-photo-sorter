@@ -6,7 +6,7 @@ import app, core
 exe = os.path.abspath(sys.argv[1]); py = sys.executable
 sys.executable, sys.frozen = exe, True
 assert not app.installed_here(); app.install(); assert os.path.getsize(app.EXE) == os.path.getsize(exe)
-out = app.ps("$w = New-Object -ComObject WScript.Shell; foreach ($d in 'Desktop','Programs') { $f = Join-Path ([Environment]::GetFolderPath($d)) '%s.lnk'; \"$(Test-Path $f) $($w.CreateShortcut($f).TargetPath)\" }" % app.NAME)
+out = app.ps("$w = New-Object -ComObject WScript.Shell; foreach ($d in 'Desktop','Programs') { $f = Join-Path ([Environment]::GetFolderPath($d)) '%s.lnk'; $c = Join-Path $env:TEMP 'chk.lnk'; Copy-Item -LiteralPath $f $c -Force; \"$(Test-Path $f) $($w.CreateShortcut($c).TargetPath)\" }" % app.NAME)
 print(out); assert out.count('True') == 2 and out.lower().count('kakaophotosorter.exe') == 2
 with winreg.OpenKey(winreg.HKEY_CURRENT_USER, app.REG) as k: assert winreg.QueryValueEx(k, 'DisplayName')[0] == app.NAME
 print('설치 확인')
