@@ -27,6 +27,11 @@ jobs:
           if ((Get-Content $t -Raw -Encoding UTF8) -ne 'OK') { Get-Content $t; throw '점검 실패' }
       - name: 윈도우 설치·예약·제거 시험
         run: python tests/test_windows.py dist/KakaoPhotoSorter.exe
+      - name: 가짜 채팅 목록에서 방 찾기 시험
+        run: |
+          python -m pip install --quiet PySide6-Essentials
+          pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake tests/fake_kakao.py
+          python tests/test_open.py fake/KakaoTalkUI/KakaoTalkUI.exe
       - name: 배포
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }

@@ -1,7 +1,8 @@
 ﻿# 카카오톡 PC판에서 대화와 사진을 저장만 하는 부분 (메시지 전송·공유·삭제 기능 없음)
 #   -Rooms "방1|방2"  -Keep 보관폴더  -Since 날짜   : 저장
+#   -OpenOnly                                       : 방을 찾아 열 수 있는지만 확인
 #   -ListRooms                                      : 채팅 목록의 방 이름 출력
-param([string]$Rooms, [string]$Keep, [string]$Since, [switch]$ListRooms)
+param([string]$Rooms, [string]$Keep, [string]$Since, [switch]$ListRooms, [switch]$OpenOnly)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $HomeDir = Join-Path $env:USERPROFILE 'KakaoPhotoSorter'
@@ -64,6 +65,8 @@ public static class KU {
  public static void SetText(IntPtr h,string t){ SendRaw(h,0xB1,IntPtr.Zero,(IntPtr)(-1)); foreach(char c in t){ SendRaw(h,0x102,(IntPtr)c,(IntPtr)1); } }
  public static string GetText(IntPtr h){ IntPtr r; var b=new System.Text.StringBuilder(1024); SendMessageTimeout(h,0xD,(IntPtr)1024,b,2,5000,out r); return b.ToString(); }
  public static void CloseWin(IntPtr h){ PostMessage(h,0x10,IntPtr.Zero,IntPtr.Zero); }
+ [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
  public static void PushButton(IntPtr h){ PostMessage(h,0xF5,IntPtr.Zero,IntPtr.Zero); }
  public static void Wheel(IntPtr h,int x,int y,int d){ PostMessage(h,0x20A,(IntPtr)(d<<16),LP(x,y)); }
 }
@@ -122,26 +125,68 @@ function OpenList {
   $main = WaitFor { Win '카카오톡' } 40 '카카오톡 창'
   $tab = WaitFor { Find (Win '카카오톡') $CT::TabItem '^채팅' | Select-Object -First 1 } 15 '채팅 탭 (카카오톡에 로그인되어 있는지 확인해 주세요)'
   Press $tab; Start-Sleep 1
-  $wr = $main.Current.BoundingRectangle
-  for ($k = 0; $k -lt 5; $k++) { [KU]::Wheel([IntPtr]$main.Current.NativeWindowHandle, [int]($wr.X + $wr.Width * 0.6), [int]($wr.Y + $wr.Height * 0.5), 1200); Start-Sleep -Milliseconds 80 }
+  $mh = [IntPtr]$main.Current.NativeWindowHandle
+  if ([KU]::IsIconic($mh)) { [void][KU]::ShowWindow($mh, 4); Start-Sleep 1; Press (Find $main $CT::TabItem '^채팅' | Select-Object -First 1); Start-Sleep 1 }
+  # 목록이 안읽음 등 다른 분류로 되어 있으면 전체로
+  $all = foreach ($t in $CT::TabItem, $CT::Button, $CT::RadioButton) { Find $main $t '^전체(,|$)' }
+  $all = @($all) | Where-Object { $_ } | Select-Object -First 1
+  if ($all) { try { Press $all; Start-Sleep -Milliseconds 700 } catch { } }
+  $null = MoveList $main 'top'
   return $main
+}
+function RoomItems($main) { @(Find $main $CT::ListItem '.') }
+function Sig($items) { ($items | ForEach-Object { '{0}@{1}' -f $_.Current.Name, $_.Current.BoundingRectangle.Y }) -join '|' }
+# 채팅 목록을 움직임. 실제로 움직였으면 $true. 휠이 듣지 않으면 스크롤 막대로 옮김
+function MoveList($main, $dir) {
+  $mh = [IntPtr]$main.Current.NativeWindowHandle; $wr = $main.Current.BoundingRectangle
+  $cx = [int]($wr.X + $wr.Width * 0.6); $cy = [int]($wr.Y + $wr.Height * 0.5)
+  if ($dir -eq 'top') {
+    $still = 0; $last = Sig (RoomItems $main)
+    for ($k = 0; $k -lt 60 -and $still -lt 2; $k++) {
+      for ($n = 0; $n -lt 5; $n++) { [KU]::Wheel($mh, $cx, $cy, 1200) }
+      Start-Sleep -Milliseconds 300; $now = Sig (RoomItems $main); if ($now -eq $last) { $still++ } else { $still = 0 }; $last = $now
+    }
+    return $true
+  }
+  $before = Sig (RoomItems $main)
+  foreach ($d in -360, -360, -720) {
+    [KU]::Wheel($mh, $cx, $cy, $d)
+    for ($n = 0; $n -lt 4; $n++) { Start-Sleep -Milliseconds 150; if ((Sig (RoomItems $main)) -ne $before) { Start-Sleep -Milliseconds 250; return $true } }
+  }
+  foreach ($sb in @(Find $main $CT::ScrollBar '')) {
+    $o = $null
+    if ($sb.Current.BoundingRectangle.Height -gt $sb.Current.BoundingRectangle.Width -and $sb.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$o)) {
+      try { $c = $o.Current; $v = [Math]::Min($c.Maximum, $c.Value + ($c.Maximum - $c.Minimum) / 30); if ($v -gt $c.Value) { $o.SetValue($v); Start-Sleep -Milliseconds 400; if ((Sig (RoomItems $main)) -ne $before) { return $true } } } catch { }
+    }
+  }
+  return $false
 }
 
 function OpenRoom {
   if (Win $RoomName) { return $false }
   $main = OpenList
-  $mh = $main.Current.NativeWindowHandle; $wr = $main.Current.BoundingRectangle
-  $cx = [int]($wr.X + $wr.Width * 0.6); $cy = [int]($wr.Y + $wr.Height * 0.5); $dk = [KU]::K([IntPtr]$mh)
-  for ($k = 0; $k -lt 40; $k++) {
-    $hit = @(Find $main $CT::ListItem $RoomItemRx)
+  $mh = [IntPtr]$main.Current.NativeWindowHandle; $dk = [KU]::K($mh); $seen = @{}; $moves = 0; $near = 0; $end = $false
+  for ($k = 0; $k -lt 250; $k++) {
+    $items = RoomItems $main; $wr = $main.Current.BoundingRectangle
+    foreach ($e in $items) { $seen[$e.Current.Name] = 1 }
+    $hit = @($items | Where-Object { $_.Current.Name -match $RoomItemRx })
     if ($hit.Count -gt 1) { throw '같은 이름의 방이 여러 개라 중단' }
     if ($hit.Count -eq 1) {
-      $r = $hit[0].Current.BoundingRectangle; $mid = $r.Y + $r.Height / 2
-      if ($mid -gt $wr.Y + 230 * $dk -and $mid -lt $wr.Bottom - 220 * $dk) { [KU]::Click([IntPtr]$mh, [int]($r.X + $r.Width / 2), [int]$mid, 2); [void](WaitFor { Win $RoomName } 10 "채팅방 창 '$RoomName'"); return $true }
+      $near++; $r = $hit[0].Current.BoundingRectangle; $mid = $r.Y + $r.Height / 2
+      # 목록 가장자리에 걸치지 않고 다 보일 때 누름. 더 움직일 수 없으면 보이는 자리에서 누름
+      if ($mid -gt $wr.Y + 170 * $dk -and ($mid -lt $wr.Bottom - 220 * $dk -or ($end -and $mid -lt $wr.Bottom - 30 * $dk))) {
+        for ($c = 0; $c -lt 3; $c++) {
+          [KU]::Click($mh, [int]($r.X + $r.Width / 2), [int]$mid, 2)
+          try { [void](WaitFor { Win $RoomName } 5 "채팅방 창 '$RoomName'"); return $true } catch { if ($c -eq 2) { throw } }
+          $r = $hit[0].Current.BoundingRectangle; $mid = $r.Y + $r.Height / 2
+        }
+      }
     }
-    [KU]::Wheel([IntPtr]$mh, $cx, $cy, -240); Start-Sleep -Milliseconds 350
+    if ($end) { break }
+    if (MoveList $main 'down') { $moves++ } else { $end = $true }
   }
-  throw "채팅 목록에서 '$RoomName' 방을 찾지 못함 (방 이름이 바뀌었다면 설정에서 고쳐 주세요)"
+  $wr = $main.Current.BoundingRectangle
+  throw "채팅 목록에서 '$RoomName' 방을 찾지 못함 (방 이름이 바뀌었다면 설정에서 고쳐 주세요) [본 방 $($seen.Count)개, 이동 $moves번, 걸침 $near번, 창 $([int]$wr.Width)x$([int]$wr.Height), 배율 $([Math]::Round($dk * 200))%]"
 }
 
 function CloseLeftovers {
@@ -297,14 +342,12 @@ function CloseRoomUi($wasOpened) {
 $code = 0
 if ($ListRooms) {
   try {
-    $main = OpenList; $main = @($main)[-1]; $mh = [IntPtr]$main.Current.NativeWindowHandle; $wr = $main.Current.BoundingRectangle; $seen = @{}; $idle = 0
-    for ($k = 0; $k -lt 25 -and $idle -lt 3; $k++) {
-      $new = 0
+    $main = @(OpenList)[-1]; $seen = @{}
+    for ($k = 0; $k -lt 120; $k++) {
       foreach ($e in @(Find $main $CT::ListItem '^(팀채팅|그룹채팅|단체채팅|일반채팅|오픈채팅|채팅)[^,]*, ')) {
-        $p = $e.Current.Name -split ', '; if ($p.Count -ge 2 -and -not $seen[$p[1]]) { $seen[$p[1]] = 1; $new++; Write-Output "ROOM`t$($p[0])`t$($p[1])" }
+        $p = $e.Current.Name -split ', '; if ($p.Count -ge 2 -and -not $seen[$p[1]]) { $seen[$p[1]] = 1; Write-Output "ROOM`t$($p[0])`t$($p[1])" }
       }
-      if ($new) { $idle = 0 } else { $idle++ }
-      [KU]::Wheel($mh, [int]($wr.X + $wr.Width * 0.6), [int]($wr.Y + $wr.Height * 0.5), -480); Start-Sleep -Milliseconds 350
+      if (-not (MoveList $main 'down')) { break }
     }
   } catch { Log "오류 [방 목록]: $($_.Exception.Message)"; $code = 1 }
   $mutex.ReleaseMutex(); exit $code
@@ -316,6 +359,7 @@ foreach ($n in $RoomList) {
     $from = if ($Since) { [datetime]$Since } elseif ($State.rooms[$n]) { ([datetime]$State.rooms[$n]).Date.AddDays(-1) } else { $Today }
     Log ('시작 [{0}] - {1:yyyy-MM-dd} 이후 확인' -f $n, $from)
     $opened = @(OpenRoom)[-1]
+    if ($OpenOnly) { Log "방 확인: $n"; continue }
     CloseLeftovers
     ExportChat | Where-Object { $_ -match '^\d{4}-' }
     SavePhotos $from | Where-Object { $_ -match '^\d{4}-' }

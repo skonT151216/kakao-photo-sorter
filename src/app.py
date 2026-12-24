@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import core
 
-NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.0.2'
+NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.0.3'
 F = '맑은 고딕' if os.name == 'nt' else 'Noto Sans CJK KR'
 BG, INK, SUB, LINE, BLUE, RED = '#ffffff', '#1f2328', '#5f6771', '#d9dde2', '#1a5fb4', '#b3261e'
 DAYS = '월화수목금토일'
