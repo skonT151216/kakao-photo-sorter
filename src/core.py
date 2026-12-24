@@ -161,7 +161,7 @@ def named(ALL, S):
             if p: out.append((x['d'], x['t'], person(x['who']), p[0], ''))
     for k, v in S.items():
         if v.get('how') == '직접 정함' and v.get('folder') and v.get('files'):
-            out.append((k[:8], int(k[9:11]) * 60 + int(k[11:13]), v['files'][0].split('_')[-2], v['folder'].split(' ', 1)[1], k))
+            out.append((k[:8], int(k[9:11]) * 60 + int(k[11:13]), v.get('who') or v['files'][0].split('_')[-2], v['folder'].split(' ', 1)[1], k))
     return out
 
 def themes(names):
@@ -212,7 +212,7 @@ def folder(key, name): return '%d.%d %s' % (int(key[4:6]), int(key[6:8]), name)
 
 def upload(r, name, head):
     root = drive(); d = os.path.join(root, folder(r['key'], name)); os.makedirs(d, exist_ok=True)
-    pre = head + person(r['who'] or ''); have = {}
+    pre = head + name; have = {}          # 예: 1-6_2교시_우리 동네 이야기 수업_01.jpg (올린 사람 이름은 넣지 않음)
     for f in os.listdir(d):
         p = os.path.join(d, f)
         if os.path.isfile(p): have.setdefault(os.path.getsize(p), []).append(p)
@@ -234,7 +234,7 @@ def already(S, r):
 
 def finish(S, r, name, head, how):
     out = upload(r, name, head)
-    S[r['key']] = dict(status='올림', folder=folder(r['key'], name), files=[os.path.basename(p) for p in out], md5=sorted(md5(f) for f in r['files']), how=how, when=dt.datetime.now().isoformat('T', 'seconds')); save(S)
+    S[r['key']] = dict(status='올림', folder=folder(r['key'], name), files=[os.path.basename(p) for p in out], md5=sorted(md5(f) for f in r['files']), who=person(r['who']), how=how, when=dt.datetime.now().isoformat('T', 'seconds')); save(S)
     log('정리함: %s <- %s %d장 (%s)' % (folder(r['key'], name), person(r['who']), len(out), how))
 
 def run(plan=False):

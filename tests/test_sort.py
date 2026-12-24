@@ -51,8 +51,11 @@ miss=core.run(); print('빠진 사진',miss); core.mark_sorted()
 tree={d:len(os.listdir(T+'/'+d)) for d in sorted(os.listdir(T))}; print(tree)
 assert tree=={'12.21 함께 만드는 수업 호신술 수업':4,'12.22 도시 탐구 함께 만드는 수업':20,'12.23 세계 문화 이해 수업':10,'12.23 우리 동네 이야기 수업':6}
 core.run(); assert tree=={d:len(os.listdir(T+'/'+d)) for d in sorted(os.listdir(T))}
+F={d:sorted(os.listdir(T+'/'+d)) for d in os.listdir(T)}; print(F['12.23 세계 문화 이해 수업'])
+assert F['12.23 우리 동네 이야기 수업']==['1-3_3교시_우리 동네 이야기 수업_01.jpg','1-3_3교시_우리 동네 이야기 수업_02.jpg']+['1-6_2교시_우리 동네 이야기 수업_%02d.jpg'%i for i in range(1,5)]
+assert not [f for v in F.values() for f in v if '교사' in f]; assert core.load()['20261223_102555899']['who']=='교사나'
 W=core.waiting(); print([(r['key'],core.person(r['who']),core.guess(r)) for r in W]); assert len(W)==4
-core.decide('20261222_143908107','함께 만드는 수업'); core.skip('20261221_102122320'); assert len(core.waiting())==2
+core.decide('20261222_143908107','함께 만드는 수업'); core.decide('20261222_152118336','함께 만드는 수업'); D_=sorted(os.listdir(T+'/12.22 함께 만드는 수업')); assert D_==['함께 만드는 수업_%02d.jpg'%i for i in range(1,16)],D_; core.skip('20261221_102122320'); assert len(core.waiting())==1
 # 예약 판단
 D=dt.datetime; core.CONF.update(time='11:00',days=[0,1,2,3,4])
 st=core.state(); st['rooms']={A:'2026-12-24T11:00:30',B:'2026-12-23T11:01:00','_분류':'2026-12-24T11:01:00'}; f=open(core.STATE,'w',encoding='utf-8'); json.dump(st,f); f.close()
