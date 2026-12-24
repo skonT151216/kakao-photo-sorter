@@ -1,0 +1,309 @@
+# -*- coding: utf-8 -*-
+"""받은 사진을 활동별로 나눠 정리 폴더(구글드라이브 등)에 넣는 부분.
+사진은 어디에도 전송하지 않고 폴더에 복사만 함. 원본·기존 파일은 지우거나 덮어쓰지 않음."""
+import sys, os, re, json, glob, hashlib, shutil, datetime as dt, time
+try: import msvcrt
+except ImportError: msvcrt = None
+
+HOME = os.path.join(os.path.expanduser('~'), 'KakaoPhotoSorter')      # 설정과 기록. AppData 는 쓰지 않음
+SORT = os.path.join(HOME, 'sort.json'); STATE = os.path.join(HOME, 'state.json'); CONFIG = os.path.join(HOME, 'settings.json')
+os.makedirs(HOME, exist_ok=True)
+DEFAULT = dict(rooms=[], keep=os.path.join(os.path.expanduser('~'), '카톡사진보관'), target='', auto=True, days=[0, 1, 2, 3, 4], time='11:00')
+ACT = ('수업|특강|체험|행사|대회|경기|캠프|축제|캠페인|연수|협의회|동아리|워크숍|교육|공연(?!장)|전시|견학|탐방|봉사|'
+       '입학식|개학식|졸업식|방학식|수료식|임명장 수여|선거|토론회|간담회|콘서트|플로깅|발표회|체육대회|부스|환영회|실습|놀이|상담|멘토링')
+CLASS_RX = re.compile(r'^\s*(\d)\s*(?:[-–]|학년)\s*(\d{1,2})\s*(?:반)?\s*(?:[\(\[]?\s*(\d)\s*교시\s*[\)\]]?)?\s*[:,]?\s*(.+)$')
+SHORT_RX = re.compile(r'^[^\n?!]{2,30}(?:%s)$' % ACT)
+CAND_RX = re.compile(r'([가-힣A-Za-z0-9·&\'\"()\[\] ]{0,24}(?:%s))' % ACT)
+
+def log(m):
+    line = '%s [분류] %s' % (dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), m)
+    with open(os.path.join(HOME, 'log_%s.txt' % dt.date.today().strftime('%Y%m')), 'a', encoding='utf-8') as f: f.write(line + '\n')
+    if sys.stdout: print(line)
+
+CONF = {}
+def settings():
+    CONF.clear(); CONF.update(DEFAULT)
+    try: CONF.update(json.load(open(CONFIG, encoding='utf-8')))
+    except FileNotFoundError: pass
+    return CONF
+def save_settings(c):
+    json.dump(c, open(CONFIG + '.tmp', 'w', encoding='utf-8'), ensure_ascii=False, indent=1); os.replace(CONFIG + '.tmp', CONFIG); settings()
+settings()
+def roomdir(r): return os.path.join(CONF['keep'], re.sub(r'[\\/:*?"<>|]', '_', r))
+
+def load():
+    try: return json.load(open(SORT, encoding='utf-8'))
+    except FileNotFoundError: return {}
+def save(s):
+    json.dump(s, open(SORT + '.tmp', 'w', encoding='utf-8'), ensure_ascii=False, indent=1); os.replace(SORT + '.tmp', SORT)
+
+class Lock:
+    def __enter__(self):
+        self.f = open(os.path.join(HOME, 'sort.lock'), 'a+')
+        for _ in range(60):
+            if not msvcrt: return self
+            try: self.f.seek(0); msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1); return self
+            except OSError: time.sleep(0.5)
+        raise RuntimeError('다른 분류 작업이 끝나지 않음')
+    def __exit__(self, *a):
+        if msvcrt: self.f.seek(0); msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+        self.f.close()
+
+def drive():
+    """정리 폴더. 구글드라이브의 드라이브 문자가 바뀌었으면 다른 문자에서 찾음. 없으면 새로 만들지 않고 알림"""
+    t = CONF['target']
+    if not t: raise RuntimeError('설정에서 정리 폴더를 골라 주세요')
+    if os.path.isdir(t): return t
+    if re.match(r'^[A-Za-z]:[\\/]', t) and re.search(r'[\\/](내 드라이브|My Drive|공유 드라이브|Shared drives)[\\/]', t):
+        for d in 'DEFGHIJKLMNOPQRSTUVWXYZ':
+            if os.path.isdir(d + t[1:]): return d + t[1:]
+    raise RuntimeError('정리 폴더를 찾지 못했습니다. 구글드라이브가 켜져 있고 로그인되어 있는지 확인해 주세요: ' + t)
+
+def missing():
+    """대화의 '사진 N장'과 받은 사진을 대조. 방마다 사진을 받기 시작한 날부터 봄"""
+    out = []
+    for room in CONF['rooms']:
+        rd = roomdir(room); B = bundles(rd)
+        if not B or not glob.glob(os.path.join(rd, '대화', '대화_*.txt')): continue
+        first = min(B)[:8]; R = analyse_room(rd); used = {r['i'] for r in R.values()}
+        for i, x in enumerate(chat(rd)):
+            if x['n'] and x['d'] >= first and i not in used: out.append((x['d'], '[%s] %s.%s %02d:%02d %s %d장' % (room, x['d'][4:6], x['d'][6:], x['t'] // 60, x['t'] % 60, person(x['who']), x['n'])))
+    return out
+
+def person(n):
+    n = re.sub(r'\(.*?\)', '', n); n = re.sub(r'선생님.*$', '', n); return re.sub(r'[^가-힣A-Za-z0-9]', '', n) or '이름없음'
+def clean(n): return re.sub(r'\s+', ' ', re.sub(r'[\\/:*?"<>|\n\r\t]', ' ', n)).strip(' .,~^/-')[:60]
+
+def chat(rd):
+    fs = sorted(glob.glob(os.path.join(rd, '대화', '대화_*.txt')))
+    if not fs: raise RuntimeError('대화 파일이 없음')
+    t = open(fs[-1], encoding='utf-8-sig', newline='').read().replace('\r\n', '\n').replace('\r', '\n')
+    d, M = None, []
+    for l in t.split('\n'):
+        m = re.match(r'-{5,} (\d+)년 (\d+)월 (\d+)일', l)
+        if m: d = '%04d%02d%02d' % tuple(map(int, m.groups())); continue
+        m = re.match(r'\[(.+?)\] \[(오전|오후) (\d+):(\d+)\] (.*)', l)
+        if m: M.append(dict(d=d, t=(int(m[3]) % 12 + (12 if m[2] == '오후' else 0)) * 60 + int(m[4]), who=m[1], x=m[5]))
+        elif M and d and not re.search(r'님이 (나갔|.*초대)', l): M[-1]['x'] += '\n' + l
+    for x in M:
+        x['x'] = x['x'].strip(); m = re.fullmatch(r'사진(?: (\d+)장)?', x['x']); x['n'] = int(m[1] or 1) if m else 0
+    return M
+
+def bundles(rd):
+    B = {}
+    for f in sorted(glob.glob(os.path.join(rd, '사진', '*', 'KakaoTalk_*'))):
+        m = re.match(r'KakaoTalk_(\d{8}_\d{9})_\d+\.\w+$', os.path.basename(f))
+        if m: B.setdefault(m[1], []).append(f)
+    return B
+
+def analyse():
+    R = {}
+    for room in CONF['rooms']:
+        rd = roomdir(room)
+        if not glob.glob(os.path.join(rd, '대화', '대화_*.txt')): continue
+        for k, r in analyse_room(rd).items(): r['room'] = room; R.setdefault(k, r)
+    ALL = {room: chat(roomdir(room)) for room in {r['room'] for r in R.values()}}; N = named(ALL, load())
+    for r in R.values(): r['cands'] = cands(r, ALL, N)
+    return dict(sorted(R.items()))
+
+def analyse_room(rd):
+    M, B, R, used = chat(rd), bundles(rd), {}, {}
+    for k, fs in sorted(B.items()):
+        t = int(k[9:11]) * 60 + int(k[11:13])
+        c = [i for i, x in enumerate(M) if x['n'] == len(fs) and x['d'] == k[:8] and abs(x['t'] - t) <= 1 and i not in used]
+        R[k] = dict(key=k, files=fs, i=c[0] if len(c) == 1 else None, cap='', who=M[c[0]]['who'] if len(c) == 1 else '')
+        if len(c) == 1: used[c[0]] = k
+    claimed = set()
+    for r in R.values():                                  # 1) 사진 바로 뒤(10분 안)의 같은 사람 글. 연달아 올린 묶음은 설명을 함께 씀
+        if r['i'] is None: continue
+        p = M[r['i']]
+        for j in range(r['i'] + 1, len(M)):
+            x = M[j]
+            if x['d'] != p['d'] or x['t'] - p['t'] > 15: break
+            if x['who'] == p['who'] and not x['n']: r['cap'], r['j'] = x['x'], j; claimed.add(j); break
+    for r in R.values():                                  # 2) 바로 앞(5분 안)의 글 가운데 다른 사진이 쓰지 않은 것
+        if r['i'] is None or r['cap']: continue
+        p = M[r['i']]
+        for j in range(r['i'] - 1, -1, -1):
+            x = M[j]
+            if x['d'] != p['d'] or p['t'] - x['t'] > 5: break
+            if x['who'] == p['who'] and not x['n'] and j not in claimed: r['cap'], r['j'] = x['x'], j; claimed.add(j); break
+    for r in R.values():                                  # 3) 그날 늦게 올라온 "1-2(3교시) ..." 형식의 글 (그 사람의 설명 없는 묶음이 하나일 때만)
+        if r['i'] is None or r['cap']: continue
+        p = M[r['i']]
+        if sum(1 for q in R.values() if q['i'] is not None and not q['cap'] and q['who'] == r['who'] and q['key'][:8] == p['d']) != 1: continue
+        late = [j for j in range(r['i'] + 1, len(M)) if M[j]['d'] == p['d'] and M[j]['who'] == p['who'] and j not in claimed and not M[j]['n'] and parse(M[j]['x'])]
+        if len(late) == 1: r['cap'] = M[late[0]]['x']; claimed.add(late[0])
+    for r in R.values():
+        r['auto'] = parse(r['cap']); r['cands'] = []
+    return R
+
+def tail(s): return re.sub(r'\s*(?:활동)?\s*(?:사진)?\s*(?:입니다|이에요|예요|이예요|했습니다|했어요)?\s*[.!~^ㅎㅋ♡♥❤️🤍🩵]*$', '', s.strip()).strip()
+
+def parse(cap):
+    """설명이 분명하면 (활동명, 파일머리) 를 돌려줌"""
+    cap = tail(cap)
+    if '\n' in cap or not cap or re.search(r'내일|안내|신청|시간표|일정|부탁|자료|명단|정답|분실|주세요|바랍니다', cap): return None
+    m = CLASS_RX.match(cap)
+    if m and re.search(ACT, m[4]) and len(m[4]) <= 40:
+        return clean(m[4]), '%s-%s_%s' % (m[1], m[2], (m[3] + '교시_') if m[3] else '')
+    if SHORT_RX.match(cap) and re.search(r'\s', cap): return clean(cap), ''
+    return None
+
+NOT_ACT = re.compile(r'보관|분실|주인|찾아가|찾습니다|감사합니다|고맙습니다')
+
+def named(ALL, S):
+    """활동 이름을 알 수 있는 글과, 사용자가 직접 정한 이름 모음 (날짜, 시각, 사람, 이름, 묶음)"""
+    out = []
+    for M in ALL.values():
+        for x in M:
+            p = None if x['n'] else parse(x['x'])
+            if p: out.append((x['d'], x['t'], person(x['who']), p[0], ''))
+    for k, v in S.items():
+        if v.get('how') == '직접 정함' and v.get('folder') and v.get('files'):
+            out.append((k[:8], int(k[9:11]) * 60 + int(k[11:13]), v['files'][0].split('_')[-2], v['folder'].split(' ', 1)[1], k))
+    return out
+
+def themes(names):
+    """서로 다른 활동 이름 두 개 이상에 똑같이 들어 있는 말(두 낱말 이상). 예: 우리가 만드는 수업"""
+    g = {}
+    for n in set(names):
+        w = n.split()
+        for i in range(len(w)):
+            for j in range(i + 2, len(w) + 1): g.setdefault(' '.join(w[i:j]), set()).add(n)
+    c = sorted((x for x, v in g.items() if len(v) > 1 and len(x) >= 5 and re.search(ACT, x)), key=len, reverse=True)
+    return [x for i, x in enumerate(c) if not any(x in y for y in c[:i])]
+
+def cands(r, ALL, N):
+    """후보 [이름, 근거]. 가능성이 높은 순서"""
+    out = []; day = r['key'][:8]; t = int(r['key'][9:11]) * 60 + int(r['key'][11:13]); d0 = dt.datetime.strptime(day, '%Y%m%d')
+    def add(s, why):
+        s = clean(re.sub(r'^((오늘|내일|어제|\d+교시|지금|이번|아침|그리고|다음)\s+)+', '', s.strip()))
+        if 4 <= len(s) <= 40 and s not in [o[0] for o in out]: out.append([s, why])
+    for m in CAND_RX.finditer(r['cap']): add(m[1], '올린 분의 설명')
+    say = lambda x: '%02d:%02d %s 선생님' % (x[1] // 60, x[1] % 60, x[2])
+    same = sorted((x for x in N if x[0] == day and x[4] != r['key']), key=lambda x: abs(x[1] - t))
+    around = [x[3] for x in N if x[4] != r['key'] and abs((dt.datetime.strptime(x[0], '%Y%m%d') - d0).days) <= 3]
+    for th in themes(around):
+        hit = next((x for x in same if th in x[3]), None)
+        if hit: add(th, '%s 글, 며칠 사이 공통 주제' % say(hit))
+    for x in same: add(x[3], '%s 글 (%d분 차이)' % (say(x), abs(x[1] - t)))
+    for M in ALL.values():
+        for x in M:
+            if x['d'] == day and not x['n'] and not parse(x['x']):
+                for m in CAND_RX.finditer(x['x']): add(m[1], '%02d:%02d %s 선생님 안내 글' % (x['t'] // 60, x['t'] % 60, person(x['who'])))
+    return out[:6]
+
+def guess(r):
+    """미리 채워 둘 이름. 근거가 한 주제로 모일 때만 채우고, 여러 활동이 섞인 날이나
+    분실물·감사 인사가 붙은 사진은 비워 두고 후보만 보여 줌"""
+    c = r['cands']
+    if not c or NOT_ACT.search(r['cap']): return ''
+    if c[0][1] == '올린 분의 설명' or c[0][1].endswith('공통 주제'): return c[0][0]
+    return c[0][0] if len(c) == 1 and '차이' in c[0][1] else ''
+
+def md5(p):
+    h = hashlib.md5()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''): h.update(b)
+    return h.hexdigest()
+
+def folder(key, name): return '%d.%d %s' % (int(key[4:6]), int(key[6:8]), name)
+
+def upload(r, name, head):
+    root = drive(); d = os.path.join(root, folder(r['key'], name)); os.makedirs(d, exist_ok=True)
+    pre = head + person(r['who'] or ''); have = {}
+    for f in os.listdir(d):
+        p = os.path.join(d, f)
+        if os.path.isfile(p): have.setdefault(os.path.getsize(p), []).append(p)
+    out, n = [], 1
+    for f in r['files']:
+        h = md5(f); same = [p for p in have.get(os.path.getsize(f), []) if md5(p) == h]
+        if same: out.append(same[0]); continue
+        ext = os.path.splitext(f)[1].lower()
+        while glob.glob(glob.escape(os.path.join(d, '%s_%02d' % (pre, n))) + '.*'): n += 1
+        dst = os.path.join(d, '%s_%02d%s' % (pre, n, ext)); shutil.copyfile(f, dst)
+        if md5(dst) != h: raise RuntimeError('복사 확인 실패: ' + dst)
+        out.append(dst); n += 1
+    return out
+
+def already(S, r):
+    """다른 방에 올라온 똑같은 묶음을 이미 드라이브에 넣었는지"""
+    h = sorted(md5(f) for f in r['files'])
+    return next((k for k, v in S.items() if k != r['key'] and v.get('status') == '올림' and v.get('md5') == h), None)
+
+def finish(S, r, name, head, how):
+    out = upload(r, name, head)
+    S[r['key']] = dict(status='올림', folder=folder(r['key'], name), files=[os.path.basename(p) for p in out], md5=sorted(md5(f) for f in r['files']), how=how, when=dt.datetime.now().isoformat('T', 'seconds')); save(S)
+    log('정리함: %s <- %s %d장 (%s)' % (folder(r['key'], name), person(r['who']), len(out), how))
+
+def run(plan=False):
+    with Lock():
+        S, R = load(), analyse(); today = dt.date.today().strftime('%Y%m%d'); hold = 0
+        if not plan: drive()
+        for k, r in R.items():
+            if S.get(k, {}).get('status') in ('올림', '올리지 않음'): continue
+            dup = already(S, r)
+            if dup:
+                if plan: print('중복  ', k, '=', dup)
+                else: S[k] = dict(status='올리지 않음', how='다른 방과 같은 사진 ' + dup, when=dt.datetime.now().isoformat('T', 'seconds')); save(S); log('다른 방과 같은 사진이라 건너뜀: ' + k)
+                continue
+            if r['auto']:
+                if plan: print('올림  ', '[%s]' % r['room'], folder(k, r['auto'][0]), '|', r['auto'][1] + person(r['who']), len(r['files']), '장')
+                else: finish(S, r, r['auto'][0], r['auto'][1], '자동')
+            else:
+                hold += 1
+                if plan: print('확인  ', k, '[%s]' % r['room'], person(r['who']), len(r['files']), '장 | 설명:', r['cap'].replace('\n', ' ')[:40] or '없음', '| 추정:', guess(r) or '(비워 둠)', '| 후보:', r['cands'])
+        miss = missing()
+        for m in miss: log('빠진 사진: ' + m[1])
+        if not plan: log('이름이 필요한 사진 %d묶음' % hold)
+        recent = [m for m in miss if m[0] >= (dt.date.today() - dt.timedelta(days=3)).strftime('%Y%m%d')]   # 오래된 것(기한 만료 등)은 기록만
+        return [m[1] for m in recent]
+
+def waiting():
+    """설명 없는 묶음은 하루 기다린 뒤 묻기. 설명은 있는데 애매한 묶음은 바로 묻기"""
+    S, R = load(), analyse(); today = dt.date.today().strftime('%Y%m%d')
+    return [r for k, r in R.items() if S.get(k, {}).get('status') not in ('올림', '올리지 않음') and not r['auto'] and (r['cap'] or k[:8] < today)]
+
+def decide(key, name):
+    with Lock():
+        S, R = load(), analyse(); r = R[key]; m = CLASS_RX.match(r['cap'].split('\n')[0]) if r['cap'] else None
+        name = clean(name)
+        if not name: raise RuntimeError('이름이 비어 있음')
+        finish(S, r, name, '%s-%s_%s' % (m[1], m[2], (m[3] + '교시_') if m[3] else '') if m else '', '직접 정함')
+def skip(key):
+    with Lock():
+        S = load(); S[key] = dict(status='올리지 않음', when=dt.datetime.now().isoformat('T', 'seconds')); save(S); log('올리지 않음: ' + key)
+
+
+def import_old():
+    """설치 전에 쓰던 KakaoPhoto 폴더의 기록을 이어받음 (이미 올린 사진을 다시 올리지 않도록)"""
+    old = os.path.join(os.path.expanduser('~'), 'KakaoPhoto')
+    if os.path.exists(STATE) or not os.path.exists(os.path.join(old, 'state.json')): return False
+    j = json.load(open(os.path.join(old, 'state.json'), encoding='utf-8-sig'))
+    for v in j.get('done', {}).values(): v['kept'] = False; v['room'] = os.path.basename((v.get('dir') or '').replace('\\', '/')) ; v.pop('nas', None); v.pop('dir', None)
+    first = next(iter([r for r in j.get('rooms', {}) if r != '_분류']), '')
+    for v in j['done'].values(): v['room'] = v['room'] or first
+    json.dump(j, open(STATE, 'w', encoding='utf-8'), ensure_ascii=False)
+    if os.path.exists(os.path.join(old, 'sort.json')) and not os.path.exists(SORT): shutil.copyfile(os.path.join(old, 'sort.json'), SORT)
+    if not CONF['rooms']:
+        c = dict(CONF); c['rooms'] = [r for r in j.get('rooms', {}) if r != '_분류']; save_settings(c)
+    log('이전 기록을 이어받음: 묶음 %d개' % len(j['done'])); return True
+
+def state():
+    try: return json.load(open(STATE, encoding='utf-8-sig'))
+    except FileNotFoundError: return {}
+def slot(now=None):
+    """오늘 예약 시각. 실행하지 않는 요일이면 None"""
+    now = now or dt.datetime.now()
+    if now.weekday() not in CONF['days']: return None
+    h, m = map(int, CONF['time'].split(':')); return now.replace(hour=h, minute=m, second=0, microsecond=0)
+def due(now=None):
+    """예약 실행이 지금 필요한 방 목록과, 정리만 남았는지"""
+    now = now or dt.datetime.now(); s = slot(now)
+    if not CONF['auto'] or not s or now < s: return [], False
+    r = state().get('rooms', {}); ok = lambda n: bool(r.get(n)) and dt.datetime.fromisoformat(r[n]) >= s
+    return [n for n in CONF['rooms'] if not ok(n)], not ok('_분류')
+def mark_sorted():
+    j = state(); j.setdefault('rooms', {})['_분류'] = dt.datetime.now().isoformat('T', 'seconds'); j.setdefault('done', {})
+    json.dump(j, open(STATE + '.tmp', 'w', encoding='utf-8'), ensure_ascii=False); os.replace(STATE + '.tmp', STATE)

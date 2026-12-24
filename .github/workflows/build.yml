@@ -1,0 +1,39 @@
+name: 설치 파일 만들기
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env: { PYTHONUTF8: '1' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: python -m pip install --quiet pyinstaller pillow
+      - name: 분류 시험
+        run: python tests/test_sort.py
+      - name: 묶기
+        run: pyinstaller --noconfirm --clean --onefile --windowed --name KakaoPhotoSorter --icon src/icon.ico --add-data "src/engine.ps1;." --paths src src/app.py
+      - name: 묶은 파일 자체 점검
+        shell: pwsh
+        run: |
+          $t = "$env:RUNNER_TEMP\self.txt"
+          $p = Start-Process dist\KakaoPhotoSorter.exe -ArgumentList '--selftest', $t -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw '점검이 끝나지 않음' }
+          Get-ChildItem "$env:USERPROFILE\KakaoPhotoSorter\log_*.txt" -ErrorAction SilentlyContinue | Get-Content -Encoding UTF8
+          if ((Get-Content $t -Raw -Encoding UTF8) -ne 'OK') { Get-Content $t; throw '점검 실패' }
+      - name: 윈도우 설치·예약·제거 시험
+        run: python tests/test_windows.py dist/KakaoPhotoSorter.exe
+      - name: 배포
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $v = (Select-String -Path src\app.py -Pattern "VERSION = '([\d.]+)'").Matches[0].Groups[1].Value
+          Copy-Item dist\KakaoPhotoSorter.exe KakaoPhotoSorter_Setup.exe
+          gh release view "v$v" 2>$null
+          if ($LASTEXITCODE -eq 0) { gh release upload "v$v" KakaoPhotoSorter_Setup.exe --clobber }
+          else { gh release create "v$v" KakaoPhotoSorter_Setup.exe --target $env:GITHUB_SHA --title "카톡 사진 정리 $v" --notes "KakaoPhotoSorter_Setup.exe 를 내려받아 실행하세요." }
+          if ($LASTEXITCODE -ne 0) { throw '배포 실패' }
