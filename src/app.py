@@ -69,7 +69,7 @@ def installed_here(): return not getattr(sys, 'frozen', False) or os.path.normca
 def install():
     import shutil, winreg
     os.makedirs(INSTALL, exist_ok=True); shutil.copyfile(sys.executable, EXE + '.new'); os.replace(EXE + '.new', EXE)
-    ps("$w = New-Object -ComObject WScript.Shell; foreach ($d in 'Desktop','Programs') { $f = [Environment]::GetFolderPath($d); $k = Join-Path $f 'KakaoPhotoSorter_tmp.lnk'; $l = $w.CreateShortcut($k); $l.TargetPath = '%s'; $l.WorkingDirectory = '%s'; $l.Save(); Move-Item -LiteralPath $k (Join-Path $f '%s.lnk') -Force }" % (EXE.replace("'", "''"), INSTALL.replace("'", "''"), NAME)   # 바로 가기는 영문 이름으로 만든 뒤 한글로 바꿈)
+    ps("$w = New-Object -ComObject WScript.Shell; foreach ($d in 'Desktop','Programs') { $f = [Environment]::GetFolderPath($d); $k = Join-Path $f 'KakaoPhotoSorter_tmp.lnk'; $l = $w.CreateShortcut($k); $l.TargetPath = '%s'; $l.WorkingDirectory = '%s'; $l.Save(); Move-Item -LiteralPath $k (Join-Path $f '%s.lnk') -Force }" % (EXE.replace("'", "''"), INSTALL.replace("'", "''"), NAME))   # 바로 가기는 영문 이름으로 만든 뒤 한글로 바꿈
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REG) as k:
         for n, v in (('DisplayName', NAME), ('DisplayVersion', VERSION), ('DisplayIcon', EXE), ('InstallLocation', INSTALL), ('UninstallString', '"%s" --uninstall' % EXE)): winreg.SetValueEx(k, n, 0, winreg.REG_SZ, v)
         for n in ('NoModify', 'NoRepair'): winreg.SetValueEx(k, n, 0, winreg.REG_DWORD, 1)
