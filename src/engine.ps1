@@ -232,6 +232,7 @@ function ExportChat {
   return $file
 }
 
+function HashOf($path) { $f = [IO.File]::OpenRead($path); try { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)) } finally { $f.Dispose() } }
 $KeyRx = '^KakaoTalk_(?:Video_)?(\d{8})_(\d{9})(?=[_.])'
 $VideoRx = '\.(mp4|mov|avi|mkv|wmv|m4v|3gp|webm)$'
 function KeyOf($name) { if ($name -match $KeyRx) { $Matches[1] + '_' + $Matches[2] } }
@@ -249,7 +250,7 @@ function Register($key, $n) {
 # 이름에 올라온 시각이 없는 파일(동영상): 날짜와 파일 이름으로 묶음 번호를 만들고, 내용이 이미 받은 것과 같으면 다시 등록하지 않음
 function RegisterOther($files, $day, $n) {
   if ($files.Count -ne $n) { return '' }
-  $hs = @($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash } | Sort-Object) -join ','
+  $hs = @($files | ForEach-Object { (HashOf $_) } | Sort-Object) -join ','
   $md = [Security.Cryptography.MD5]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("$RoomSafe|$hs"))
   $key = '{0:yyyyMMdd}_9{1:D8}' -f $day, ([BitConverter]::ToUInt32($md, 0) % 100000000)
   if (-not $State.done[$key]) { $State.done[$key] = @{ n = $n; files = @($files); kept = $false; room = $RoomSafe; item = '' }; SaveState }
@@ -360,9 +361,9 @@ function SavePhotos([datetime]$from) {
 
 function CopyChecked($src, $dstDir, $name) {
   New-Item -ItemType Directory -Force $dstDir | Out-Null
-  $dst = Join-Path $dstDir $name; $hs = (Get-FileHash -LiteralPath $src).Hash
-  if (Test-Path -LiteralPath $dst) { if ((Get-FileHash -LiteralPath $dst).Hash -eq $hs) { return }; throw "보관 폴더에 내용이 다른 같은 이름의 파일이 있음: $name" }
-  Copy-Item -LiteralPath $src "$dst.part"; if ((Get-FileHash -LiteralPath "$dst.part").Hash -ne $hs) { throw "복사 확인 실패: $name" }
+  $dst = Join-Path $dstDir $name; $hs = (HashOf $src)
+  if (Test-Path -LiteralPath $dst) { if ((HashOf $dst) -eq $hs) { return }; throw "보관 폴더에 내용이 다른 같은 이름의 파일이 있음: $name" }
+  Copy-Item -LiteralPath $src "$dst.part"; if ((HashOf "$dst.part") -ne $hs) { throw "복사 확인 실패: $name" }
   Move-Item -LiteralPath "$dst.part" $dst
 }
 function KeepFiles {
