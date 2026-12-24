@@ -83,7 +83,11 @@ function Win($name) { Wins | Where-Object { $_.Current.Name -eq $name } | Select
 function Find($root, $type, $rx) {
   if (-not $root) { return }
   $c = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $type)
-  $root.FindAll($TS::Descendants, $c) | Where-Object { $_.Current.Name -match $rx }
+  # 화면이 바뀌는 순간에는 윈도우가 읽기 오류를 낼 수 있어 다시 읽음
+  for ($q = 1; $q -le 4; $q++) {
+    try { $got = @($root.FindAll($TS::Descendants, $c) | Where-Object { $_.Current.Name -match $rx }); return $got }
+    catch { if ($q -eq 4) { throw }; Start-Sleep -Milliseconds 250 }
+  }
 }
 function WaitFor([scriptblock]$b, $sec, $what) {
   $end = (Get-Date).AddSeconds($sec)
@@ -135,8 +139,8 @@ function OpenList {
   $null = MoveList $main 'top'
   return $main
 }
-function RoomItems($main) { @(Find $main $CT::ListItem '.') }
-function Sig($items) { ($items | ForEach-Object { '{0}@{1}' -f $_.Current.Name, $_.Current.BoundingRectangle.Y }) -join '|' }
+function RoomItems($main) { @(foreach ($e in @(Find $main $CT::ListItem '.')) { try { [pscustomobject]@{ name = $e.Current.Name; r = $e.Current.BoundingRectangle; e = $e } } catch { } }) }
+function Sig($items) { (@($items) | ForEach-Object { '{0}@{1}' -f $_.name, $_.r.Y }) -join '|' }
 # 채팅 목록을 움직임. 실제로 움직였으면 $true. 휠이 듣지 않으면 스크롤 막대로 옮김
 function MoveList($main, $dir) {
   $mh = [IntPtr]$main.Current.NativeWindowHandle; $wr = $main.Current.BoundingRectangle
@@ -169,19 +173,19 @@ function OpenRoom {
   $mh = [IntPtr]$main.Current.NativeWindowHandle; $dk = [KU]::K($mh); $seen = @{}; $moves = 0; $near = 0; $end = $false
   for ($k = 0; $k -lt 250; $k++) {
     $items = RoomItems $main; $wr = $main.Current.BoundingRectangle
-    foreach ($e in $items) { $seen[$e.Current.Name] = 1 }
+    foreach ($e in $items) { $seen[$e.name] = 1 }
     # 이름 바로 뒤가 쉼표인 것(정확히 같은 이름)을 먼저, 없을 때만 띄어쓰기로 이어지는 것을 봄
-    $hit = @($items | Where-Object { $_.Current.Name -match $RoomExactRx })
-    if (-not $hit.Count) { $hit = @($items | Where-Object { $_.Current.Name -match $RoomItemRx }) }
+    $hit = @($items | Where-Object { $_.name -match $RoomExactRx })
+    if (-not $hit.Count) { $hit = @($items | Where-Object { $_.name -match $RoomItemRx }) }
     if ($hit.Count -gt 1) { throw '같은 이름의 방이 여러 개라 중단' }
     if ($hit.Count -eq 1) {
-      $near++; $r = $hit[0].Current.BoundingRectangle; $mid = $r.Y + $r.Height / 2
+      $near++; $r = $hit[0].r; $mid = $r.Y + $r.Height / 2
       # 목록 가장자리에 걸치지 않고 다 보일 때 누름. 더 움직일 수 없으면 보이는 자리에서 누름
       if ($mid -gt $wr.Y + 170 * $dk -and ($mid -lt $wr.Bottom - 220 * $dk -or ($end -and $mid -lt $wr.Bottom - 30 * $dk))) {
         for ($c = 0; $c -lt 3; $c++) {
           [KU]::Click($mh, [int]($r.X + $r.Width / 2), [int]$mid, 2)
           try { [void](WaitFor { Win $RoomName } 5 "채팅방 창 '$RoomName'"); return $true } catch { if ($c -eq 2) { throw } }
-          $r = $hit[0].Current.BoundingRectangle; $mid = $r.Y + $r.Height / 2
+          $r = $hit[0].e.Current.BoundingRectangle; $mid = $r.Y + $r.Height / 2
         }
       }
     }

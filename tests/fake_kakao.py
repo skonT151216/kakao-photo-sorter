@@ -23,7 +23,7 @@ Window {
       Accessible.role: Accessible.ListItem; Accessible.name: "팀채팅, " + nm + ", 41명, 사진을 보냈습니다"; Accessible.onPressAction: {}
       Text { text: nm }
       MouseArea { anchors.fill: parent; onPressed: console.log('press', index, mouseX, mouseY); onDoubleClicked: { console.log('double', index); main.room = nm; roomWin.show() } } } }
-  Window { id: roomWin; visible: false; width: 300; height: 300; x: 500; y: 40; title: main.room }
+  Window { id: roomWin; transientParent: null; visible: false; width: 300; height: 300; x: 500; y: 40; title: main.room }
 }'''
 from PySide6.QtCore import qInstallMessageHandler
 LOG = open(os.path.join(os.environ['TEMP'], 'fake.log'), 'w', encoding='utf-8', buffering=1); qInstallMessageHandler(lambda t, c, m: LOG.write(m + '\n'))
