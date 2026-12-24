@@ -4,9 +4,9 @@
 import sys, os, re, subprocess, threading, queue, datetime as dt, glob, traceback
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-import core
+import core, update
 
-NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.0.4'
+NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.1.0'
 F = '맑은 고딕' if os.name == 'nt' else 'Noto Sans CJK KR'
 BG, INK, SUB, LINE, BLUE, RED = '#ffffff', '#1f2328', '#5f6771', '#d9dde2', '#1a5fb4', '#b3261e'
 DAYS = '월화수목금토일'
@@ -28,13 +28,13 @@ def collect(rooms, since='', on=None):
     bad = []
     say = lambda l: on and on(l)
     if rooms:
-        a = ['-Rooms', '|'.join(rooms), '-Keep', core.CONF['keep']] + (['-Since', since] if since else [])
+        a = ['-Rooms', '|'.join(rooms), '-Keep', core.CONF['keep']] + (['-Since', since] if since else []) + ([] if core.CONF['video'] else ['-NoVideo'])
         code, out = engine(*a, on=on)
         if code == 5: return ['이미 다른 실행이 진행 중입니다.']
         if code: bad += [re.sub(r'^\S+ \S+ ', '', l) for l in out if re.search(r'오류|주의', l)] or ['사진을 저장하지 못했습니다 (코드 %s)' % code]
     try:
         miss = core.run(); core.mark_sorted(); say('활동별 정리 끝')
-        if miss: bad.append('받지 못한 사진이 있습니다 (다음 실행 때 다시 확인): ' + ', '.join(miss))   # 다음 날 실행이 전날부터 다시 훑음
+        if miss: bad.append('받지 못한 사진이나 동영상이 있습니다 (다음 실행 때 다시 확인): ' + ', '.join(miss))   # 다음 날 실행이 전날부터 다시 훑음
     except Exception as x: core.log('오류: %s' % x); bad.append(str(x)); say('오류: %s' % x)
     return bad
 
@@ -80,6 +80,16 @@ def setup():
     except PermissionError: messagebox.showerror(NAME, '프로그램이 실행 중입니다. 닫은 뒤 다시 설치해 주세요.'); return
     except Exception as x: core.log('설치 실패: ' + traceback.format_exc()); messagebox.showerror(NAME, '설치하지 못했습니다.\n\n%s' % x); return
     w.destroy(); os.startfile(EXE)
+def quiet_update():
+    """업데이트용 조용한 설치. 앞 프로그램이 닫힐 때까지 기다렸다가 바꾸고 다시 엶"""
+    import time
+    for i in range(90):
+        try: install(); break
+        except PermissionError:
+            if i == 89: w = root(); w.withdraw(); messagebox.showerror(NAME, '프로그램이 실행 중이라 업데이트하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'); return
+            time.sleep(1)
+    core.log('업데이트: ' + VERSION)
+    subprocess.Popen([EXE], close_fds=True, env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1'), creationflags=getattr(subprocess, 'DETACHED_PROCESS', 0))
 def uninstall():
     import winreg
     w = root(); w.withdraw()
@@ -132,10 +142,12 @@ def name_window(w, items=None, blank=False):
         if pos[0] >= len(Q): t.destroy(); return
         r = Q[pos[0]]; k = r['key']; t.imgs = []
         b = tk.Frame(body, bg=BG); b.pack(fill='x', side='bottom', pady=(10, 0))
-        label(body, '%d / %d   %d월 %d일 %s:%s   %s   사진 %d장' % (pos[0] + 1, len(Q), int(k[4:6]), int(k[6:8]), k[9:11], k[11:13], core.person(r['who']), len(r['files'])), 14, b=True).pack(fill='x')
+        label(body, '%d / %d   %d월 %d일 %s   %s   %s' % (pos[0] + 1, len(Q), int(k[4:6]), int(k[6:8]), '%02d:%02d' % divmod(r['t'], 60) if r.get('t') is not None else '시각 모름', core.person(r['who']), core.amount(r['files'])), 14, b=True).pack(fill='x')
         label(body, '채팅방: %s\n올라온 설명: %s' % (r['room'], r['cap'][:160] or '없음'), 10, SUB, wraplength=int(820 * K)).pack(fill='x', pady=(6, 10))
         g = tk.Frame(body, bg=BG); g.pack(fill='x')
         for i, f in enumerate(r['files'][:8]):
+            if core.is_video(f):
+                ttk.Button(g, text='▶ 동영상 보기\n%.0f MB' % (os.path.getsize(f) / 1048576), command=lambda f=f: os.startfile(f)).grid(row=i // 4, column=i % 4, padx=4, pady=4, ipadx=int(20 * K), ipady=int(24 * K)); continue
             try:
                 im = Image.new('RGB', (400, 300), '#cccccc') if blank else Image.open(f)
                 im.draft('RGB', (int(400 * K), int(400 * K))); im = ImageOps.exif_transpose(im).convert('RGB'); im.thumbnail((int(195 * K), int(125 * K)))
@@ -167,7 +179,7 @@ def name_window(w, items=None, blank=False):
 
 # ---------------------------------------------------------------- 설정
 def settings_window(w, first=False):
-    c = dict(core.CONF); t = modal(w); t.title('처음 설정' if first else '설정'); K = t.K; size(t, 700, 700, K); done = [False]
+    c = dict(core.CONF); t = modal(w); t.title('처음 설정' if first else '설정'); K = t.K; size(t, 700, 740, K); done = [False]
     m = tk.Frame(t, bg=BG); m.pack(fill='both', expand=True, padx=int(26 * K), pady=int(20 * K))
     foot = tk.Frame(m, bg=BG); foot.pack(side='bottom', fill='x', pady=(14, 0))
     def head(x, y=''):
@@ -198,9 +210,10 @@ def settings_window(w, first=False):
     for i, x in enumerate(DAYS): ttk.Checkbutton(af, text=x, variable=dv[i]).pack(side='left', padx=(12 if i == 0 else 4, 0))
     h, mi = c['time'].split(':'); hv, mv = tk.StringVar(value=h), tk.StringVar(value=mi)
     label(af, '   시각').pack(side='left'); ttk.Spinbox(af, from_=0, to=23, width=3, format='%02.0f', textvariable=hv).pack(side='left', padx=4); label(af, ':').pack(side='left'); ttk.Spinbox(af, from_=0, to=59, width=3, format='%02.0f', textvariable=mv).pack(side='left', padx=4)
+    vv = tk.BooleanVar(value=c['video']); ttk.Checkbutton(m, text='동영상도 받기 (용량이 커서 시간과 드라이브 공간을 더 씁니다)', variable=vv).pack(anchor='w', pady=(10, 0))
     label(m, '실행하면 채팅방이 잠깐 열려 안 읽은 메시지가 읽음으로 바뀝니다. 메시지를 보내거나 지우지는 않습니다.', 9, SUB, wraplength=int(640 * K)).pack(fill='x', pady=(12, 0))
     def ok():
-        n = dict(c, rooms=list(lb.get(0, 'end')), target=tv.get().strip(), keep=kv.get().strip(), auto=av.get(), days=[i for i in range(7) if dv[i].get()])
+        n = dict(c, rooms=list(lb.get(0, 'end')), target=tv.get().strip(), keep=kv.get().strip(), auto=av.get(), video=vv.get(), days=[i for i in range(7) if dv[i].get()])
         if nv.get().strip(): add(nv.get()); n['rooms'] = list(lb.get(0, 'end'))
         e = check(n, hv.get(), mv.get())
         if e: messagebox.showwarning(NAME, e, parent=t); return
@@ -246,6 +259,61 @@ def pick_rooms(w, add):
     ttk.Button(b, text='추가', style='Big.TButton', command=lambda: ([add(N[i]) for i in lb.curselection()], t.destroy())).pack(side='right'); ttk.Button(b, text='취소', command=t.destroy).pack(side='right', padx=8)
     threading.Thread(target=work, daemon=True).start(); poll(); popup(t); w.wait_window(t); w.grab_set()
 
+# ---------------------------------------------------------------- 업데이트
+SKIP = os.path.join(core.HOME, 'skip_version.txt')
+def background(w, work, done, tick=None):
+    """work(send) 를 뒤에서 돌리고 끝나면 done(결과, 오류). send 로 보낸 값은 tick 이 받음"""
+    q = queue.Queue()
+    def run():
+        try: q.put(('end', work(lambda x: q.put(('tick', x))), None))
+        except Exception as x: q.put(('end', None, x))
+    def poll():
+        while not q.empty():
+            x = q.get()
+            if x[0] == 'tick': tick and tick(x[1])
+            else: done(x[1], x[2]); return
+        w.after(150, poll)
+    threading.Thread(target=run, daemon=True).start(); poll()
+def check_update(w, manual=False, found=lambda v: None, busy=lambda: False):
+    def done(info, err):
+        if err:
+            if manual: messagebox.showwarning(NAME, '업데이트를 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.\n\n(%s)' % err, parent=w)
+            return
+        if not info:
+            if manual: messagebox.showinfo(NAME, '지금 최신 버전(%s)을 쓰고 있습니다.' % VERSION, parent=w)
+            return
+        found(info['version'])
+        # 켤 때 하는 확인은 같은 버전을 한 번만 안내. '나중에'를 누르면 다음 새 버전까지 조용히 있음
+        try: skipped = open(SKIP, encoding='utf-8').read().strip()
+        except FileNotFoundError: skipped = ''
+        if not manual and (skipped == info['version'] or w.grab_current() or busy()): return
+        if update_window(w, info): download_update(w, info, busy)
+        else: open(SKIP, 'w', encoding='utf-8').write(info['version'])
+    background(w, lambda send: update.check(VERSION), done)
+def update_window(w, info):
+    t = modal(w); t.title('새 버전이 있습니다'); K = t.K; size(t, 500, 420, K); yes = []
+    m = tk.Frame(t, bg=BG); m.pack(fill='both', expand=True, padx=int(22 * K), pady=int(18 * K)); b = tk.Frame(m, bg=BG); b.pack(side='bottom', fill='x', pady=(12, 0))
+    label(m, '%s %s 버전이 나왔습니다' % (NAME, info['version']), 13, b=True, wraplength=int(450 * K)).pack(fill='x')
+    label(m, '지금 버전은 %s입니다.' % VERSION + (' 그 사이 %d번 바뀌어 모두 보여 드립니다.' % info['versions'] if info['versions'] > 1 else ''), 10, SUB, wraplength=int(450 * K)).pack(fill='x', pady=(4, 10))
+    label(m, "설치가 끝나면 프로그램이 다시 열립니다. '나중에'를 누르면 이 버전은 다시 알리지 않으며, 주 화면의 '업데이트 확인'으로 언제든 설치할 수 있습니다.", 9, SUB, wraplength=int(450 * K)).pack(side='bottom', fill='x', pady=(10, 0))
+    x = tk.Text(m, height=8, font=(F, 10), relief='solid', bd=1, fg=INK, bg='#fafbfc', wrap='word', highlightthickness=0, padx=10, pady=8, spacing3=3); x.insert('1.0', re.sub(r'(?m)^[-*] ', '• ', info['notes'])); x.config(state='disabled'); x.pack(fill='both', expand=True)
+    ttk.Button(b, text='지금 업데이트', style='Big.TButton', command=lambda: (yes.append(1), t.destroy())).pack(side='right'); ttk.Button(b, text='나중에', command=t.destroy).pack(side='right', padx=8)
+    popup(t); w.wait_window(t); return bool(yes)
+def download_update(w, info, busy=lambda: False):
+    if busy(): messagebox.showinfo(NAME, '사진을 저장하는 중입니다. 끝난 뒤 다시 눌러 주세요.', parent=w); return
+    t = modal(w); t.title(NAME); K = t.K; size(t, 400, 150, K); stop = []
+    l = label(t, '새 버전을 내려받는 중입니다', 10); l.pack(fill='x', padx=int(22 * K), pady=(int(20 * K), 8)); p = ttk.Progressbar(t, maximum=1000); p.pack(fill='x', padx=int(22 * K)); ttk.Button(t, text='취소', command=lambda: stop.append(1)).pack(pady=12); t.protocol('WM_DELETE_WINDOW', lambda: stop.append(1))
+    def tick(x): p.config(value=x[0] / x[1] * 1000 if x[1] else 0); l.config(text='새 버전을 내려받는 중입니다  %.1f / %.1f MB' % (x[0] / 1048576, x[1] / 1048576))
+    def done(path, err):
+        t.destroy()
+        if err:
+            if not stop: messagebox.showwarning(NAME, '내려받지 못했습니다: %s' % err, parent=w)
+            return
+        try: update.run_installer(path)
+        except Exception as x: messagebox.showwarning(NAME, '설치 파일을 실행하지 못했습니다: %s' % x, parent=w); return
+        w.destroy()
+    popup(t); background(w, lambda send: update.download(info, lambda d, n: send((d, n)), lambda: bool(stop)), done, tick)
+
 # ---------------------------------------------------------------- 주 화면
 def next_run():
     if not core.CONF['auto']: return '자동 실행 꺼짐'
@@ -260,9 +328,11 @@ def last_run():
     d = dt.datetime.fromisoformat(min(v)); return '%d월 %d일 %02d:%02d' % (d.month, d.day, d.hour, d.minute) + ('' if len(v) == len(core.CONF['rooms']) else '  (일부 방은 아직)')
 
 def main_window(w, open_names=False):
-    w.title(NAME); K = w.K; size(w, 620, 560, K); w.minsize(int(540 * K), int(480 * K))
+    w.title(NAME); K = w.K; size(w, 640, 560, K); w.minsize(int(540 * K), int(480 * K))
     m = tk.Frame(w, bg=BG); m.pack(fill='both', expand=True, padx=int(26 * K), pady=int(22 * K))
-    label(m, NAME, 17, b=True).pack(fill='x')
+    top = tk.Frame(m, bg=BG); top.pack(fill='x'); label(top, NAME, 17, b=True).pack(side='left')
+    ub = ttk.Button(top, text='업데이트 확인'); ub.pack(side='right'); vl = label(top, '버전 ' + VERSION, 9, SUB); vl.pack(side='right', padx=10); busy = []
+    found = lambda v: vl.config(text='버전 %s → %s 있음' % (VERSION, v), fg=BLUE); ub.config(command=lambda: check_update(w, True, found, lambda: bool(busy)))
     info = tk.Frame(m, bg=BG); info.pack(fill='x', pady=(14, 10)); info.columnconfigure(1, weight=1); V = {}
     for i, x in enumerate(('채팅방', '정리 폴더', '최근 저장', '다음 자동 실행')):
         label(info, x, 10, SUB).grid(row=i, column=0, sticky='nw', pady=3, padx=(0, 18)); V[x] = label(info, '', 10, wraplength=int(430 * K)); V[x].grid(row=i, column=1, sticky='w', pady=3)
@@ -281,7 +351,7 @@ def main_window(w, open_names=False):
     q = queue.Queue()
     def start():
         if not core.CONF['rooms'] or not core.CONF['target']: settings_window(w, True); refresh(); return
-        go.config(state='disabled'); st.config(text='저장하는 중입니다. 카카오톡 창이 잠깐 열렸다 닫힙니다.', fg=BLUE)
+        busy.append(1); go.config(state='disabled'); st.config(text='저장하는 중입니다. 카카오톡 창이 잠깐 열렸다 닫힙니다.', fg=BLUE)
         def work():
             try: q.put(('end', collect(core.CONF['rooms'], on=lambda l: q.put(('line', l)))))
             except Exception as x: core.log(traceback.format_exc()); q.put(('end', [str(x)]))
@@ -291,7 +361,7 @@ def main_window(w, open_names=False):
             k, x = q.get()
             if k == 'line': put(x)
             else:
-                go.config(state='normal'); refresh()
+                busy.clear(); go.config(state='normal'); refresh()
                 st.config(text='끝났습니다.' if not x else '문제가 있었습니다: ' + ' / '.join(x)[:300], fg=INK if not x else RED); return
         w.after(200, poll)
     go.config(command=start); nb.config(command=lambda: (name_window(w), refresh()))
@@ -300,7 +370,8 @@ def main_window(w, open_names=False):
     ttk.Button(foot, text='설정', command=lambda: (settings_window(w), refresh())).pack(side='right')
     refresh(); w.refresh = refresh
     if not core.CONF['rooms'] or not core.CONF['target']: w.after(300, lambda: (settings_window(w, True), refresh()))
-    elif open_names: w.after(300, lambda: (name_window(w), refresh()))
+    elif not open_names: w.after(1200, lambda: check_update(w, False, found, lambda: bool(busy)))
+    else: w.after(300, lambda: (name_window(w), refresh()))
 
 def toast(w, text, button, action):
     """오른쪽 아래 작은 알림. 30분 뒤 저절로 닫힘"""
@@ -327,6 +398,7 @@ if __name__ == '__main__':
     try:
         if a[:1] == ['--selftest']: selftest(a[1])
         elif a == ['--uninstall']: uninstall()
+        elif a == ['--update']: quiet_update()
         elif not a and not installed_here(): setup()
         else:
             core.import_old()

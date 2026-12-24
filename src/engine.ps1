@@ -2,7 +2,7 @@
 #   -Rooms "방1|방2"  -Keep 보관폴더  -Since 날짜   : 저장
 #   -OpenOnly                                       : 방을 찾아 열 수 있는지만 확인
 #   -ListRooms                                      : 채팅 목록의 방 이름 출력
-param([string]$Rooms, [string]$Keep, [string]$Since, [switch]$ListRooms, [switch]$OpenOnly)
+param([string]$Rooms, [string]$Keep, [string]$Since, [switch]$ListRooms, [switch]$OpenOnly, [switch]$NoVideo)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $HomeDir = Join-Path $env:USERPROFILE 'KakaoPhotoSorter'
@@ -29,7 +29,7 @@ $State = @{ rooms = @{}; done = @{} }   # rooms = 방별 마지막 성공 시각
 if (Test-Path $StateFile) {
   $j = [IO.File]::ReadAllText($StateFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
   if ($j.rooms) { foreach ($p in $j.rooms.PSObject.Properties) { $State.rooms[$p.Name] = [string]$p.Value } }
-  foreach ($p in $j.done.PSObject.Properties) { $State.done[$p.Name] = @{ n = [int]$p.Value.n; files = @($p.Value.files); kept = [bool]$p.Value.kept; room = [string]$p.Value.room } }
+  foreach ($p in $j.done.PSObject.Properties) { $State.done[$p.Name] = @{ n = [int]$p.Value.n; files = @($p.Value.files); kept = [bool]$p.Value.kept; room = [string]$p.Value.room; item = [string]$p.Value.item } }
 }
 function SaveState { $tmp = "$StateFile.tmp"; [IO.File]::WriteAllText($tmp, ($State | ConvertTo-Json -Depth 6), [Text.Encoding]::UTF8); Move-Item -Force $tmp $StateFile }
 
@@ -232,29 +232,48 @@ function ExportChat {
   return $file
 }
 
+$KeyRx = '^KakaoTalk_(?:Video_)?(\d{8})_(\d{9})(?=[_.])'
+$VideoRx = '\.(mp4|mov|avi|mkv|wmv|m4v|3gp|webm)$'
+function KeyOf($name) { if ($name -match $KeyRx) { $Matches[1] + '_' + $Matches[2] } }
 function LocalFiles($key) {
   # (1) 같은 사본은 번호별로 하나만 셈
   $seen = @{}
-  Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^KakaoTalk_${key}_(\d+)(?: \(\d+\))?\.\w+$" } | Sort-Object { $_.Name.Length }, Name | ForEach-Object {
-    $null = $_.Name -match "^KakaoTalk_${key}_(\d+)"; if (-not $seen[$Matches[1]]) { $seen[$Matches[1]] = $_.FullName } }
+  Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^KakaoTalk_(?:Video_)?${key}(?:_\d+)?(?: \(\d+\))?\.\w+$" } | Sort-Object { $_.Name.Length }, Name | ForEach-Object {
+    $no = if ($_.Name -match "${key}_(\d+)") { $Matches[1] } else { '00' }; if (-not $seen[$no]) { $seen[$no] = $_.FullName } }
   $seen.Keys | Sort-Object | ForEach-Object { $seen[$_] }
 }
 function Register($key, $n) {
   $f = @(LocalFiles $key); if ($f.Count -lt $n) { return $false }
-  $State.done[$key] = @{ n = $n; files = $f; kept = $false; room = $RoomSafe }; SaveState; return $true
+  $State.done[$key] = @{ n = $n; files = $f; kept = $false; room = $RoomSafe; item = '' }; SaveState; return $true
+}
+# 이름에 올라온 시각이 없는 파일(동영상): 날짜와 파일 이름으로 묶음 번호를 만들고, 내용이 이미 받은 것과 같으면 다시 등록하지 않음
+function RegisterOther($files, $day, $n) {
+  if ($files.Count -ne $n) { return '' }
+  $hs = @($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash } | Sort-Object) -join ','
+  $md = [Security.Cryptography.MD5]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("$RoomSafe|$hs"))
+  $key = '{0:yyyyMMdd}_9{1:D8}' -f $day, ([BitConverter]::ToUInt32($md, 0) % 100000000)
+  if (-not $State.done[$key]) { $State.done[$key] = @{ n = $n; files = @($files); kept = $false; room = $RoomSafe; item = '' }; SaveState }
+  return $key
 }
 
 function ScanDrawer($dw) {
   $dk = [KU]::K([IntPtr]$dw.Current.NativeWindowHandle)
   $b = $dw.Current.BoundingRectangle
   $heads = @(Find $dw $CT::Text '^\d{4}\. \d{1,2}\. \d{1,2}$' | ForEach-Object { [pscustomobject]@{ y = $_.Current.BoundingRectangle.Y; d = [datetime]::ParseExact($_.Current.Name, 'yyyy. M. d', $null) } } | Sort-Object y)
-  # 파일명이 아직 안 뜬 낱장 사진은 이름이 비어 있으므로 이름이 아니라 종류로 찾음
-  $items = foreach ($e in @(Find $dw $CT::ListItem '' | Where-Object { $_.Current.ClassName -match 'ContentsPhoto|ContentsImages' })) {
+  # 파일명이 아직 안 뜬 것은 이름이 비어 있으므로 이름이 아니라 종류로 찾음. 처음 보는 종류는 기록에 남김
+  $items = foreach ($e in @(Find $dw $CT::ListItem '')) {
+    $cls = $e.Current.ClassName -replace '_QMLTYPE.*$', ''; if ($cls -notmatch 'DrawerContents') { continue }
     $r = $e.Current.BoundingRectangle; $nm = $e.Current.Name; $key = ''; $cnt = 1; $day = $null
-    if ($nm -match '(\d+)장$') { $cnt = [int]$Matches[1] }
-    if ($nm -match '^KakaoTalk_(\d{8})_(\d{9})_') { $key = $Matches[1] + '_' + $Matches[2]; $day = [datetime]::ParseExact($Matches[1], 'yyyyMMdd', $null) }
+    $photo = $cls -match 'ContentsPhoto|ContentsImages'
+    $video = -not $photo -and ($cls -match 'Video|Movie|Media' -or $nm -match '동영상' -or ($nm -split ', ')[0] -match $VideoRx)
+    if (-not $photo -and -not $kinds[$cls]) { $kinds[$cls] = 1; Log "서랍 항목 종류: $cls (동영상 $video)" | Out-Null }
+    if (-not $photo -and -not $video) { continue }
+    if ($video -and $NoVideo) { continue }
+    if ($nm -match '(\d+)[장개]$') { $cnt = [int]$Matches[1] }
+    $key = KeyOf $nm
+    if ($key) { $day = [datetime]::ParseExact($key.Substring(0, 8), 'yyyyMMdd', $null) }
     else { $hd = $heads | Where-Object { $_.y -lt $r.Y } | Select-Object -Last 1; if ($hd) { $day = $hd.d } }
-    [pscustomobject]@{ e = $e; name = $nm; key = $key; n = $cnt; day = $day; r = $r; ok = ($r.Y -gt $b.Y + 410 * $dk -and $r.Y + 70 * $dk -lt $b.Bottom - 100 * $dk) }
+    [pscustomobject]@{ e = $e; name = $nm; key = $key; n = $cnt; day = $day; r = $r; video = $video; ok = ($r.Y -gt $b.Y + 410 * $dk -and $r.Y + 70 * $dk -lt $b.Bottom - 100 * $dk) }
   }
   return @{ heads = $heads; items = @($items) }
 }
@@ -265,7 +284,7 @@ function SaveOne($dw, $it) {
   [KU]::Click($h, [int]($it.r.X + 33 * $dk), [int]($it.r.Y + 33 * $dk), 1)
   [void](WaitFor { Find $dw $CT::Text '^1개 선택$' | Select-Object -First 1 } 5 '사진 선택')
   Press (Find $dw $CT::Button '^저장$' | Select-Object -First 1)
-  $rw = WaitFor { Find $dw $CT::Window '^저장 결과$' | Select-Object -First 1 } 180 '저장 결과'
+  $rw = WaitFor { Find $dw $CT::Window '^저장 결과$' | Select-Object -First 1 } $(if ($it.video) { 1200 } else { 240 }) '저장 결과'
   $txt = WaitFor { Find $rw $CT::Text '저장 완료: \d+개' | Select-Object -First 1 } 10 '저장 결과 글'
   $null = $txt.Current.Name -match '저장 완료: (\d+)개 / 실패: (\d+)개'; $good = [int]$Matches[1]; $bad = [int]$Matches[2]
   Press (Find $rw $CT::Button '^닫기$' | Select-Object -First 1); Start-Sleep -Milliseconds 500
@@ -274,6 +293,9 @@ function SaveOne($dw, $it) {
 }
 
 $Warn = New-Object Collections.ArrayList
+$kinds = @{}
+function Unit($it) { if ($it.video) { "동영상 $($it.n)개" } else { "사진 $($it.n)장" } }
+function ItemId($it) { '{0}|{1:yyyyMMdd}|{2}|{3}' -f $RoomSafe, $it.day, $(if ($it.video) { 'v' } else { 'p' }), $it.name }
 function SavePhotos([datetime]$from) {
   OpenSub '^채팅방 서랍' '^사진/동영상'
   $dw = WaitFor { Win '채팅방 서랍' } 10 '채팅방 서랍'
@@ -282,31 +304,49 @@ function SavePhotos([datetime]$from) {
   [void](WaitFor { (ScanDrawer $dw).items.Count } 15 '서랍 사진 목록')
   $h = [IntPtr]$dw.Current.NativeWindowHandle; $b = $dw.Current.BoundingRectangle
   $wx = [int]($b.X + $b.Width * 0.7); $wy = [int]($b.Y + $b.Height * 0.65); $dk = [KU]::K($h)
-  $tried = @{}; $waited = @{}; $blank = @{}; $new = 0; $same = 0; $prev = ''
-  for ($step = 0; $step -lt 300; $step++) {
+  $tried = @{}; $waited = $false; $new = 0; $same = 0; $prev = ''; $tries = 0
+  # 이름에 시각이 없는 항목은 날짜·이름이 같은 것끼리 개수로 따짐: 전에 받은 개수 + 이번에 받은 개수만큼은 건너뜀
+  $before = @{}; foreach ($g in $State.done.Values) { if ($g.item) { $before[$g.item] = 1 + $before[$g.item] } }
+  $now = @{}
+  for ($step = 0; $step -lt 400; $step++) {
     $s = ScanDrawer $dw
-    $want = $null
+    $want = $null; $order = @{}; $total = @{}
+    foreach ($it in $s.items) { if (-not $it.key -and $it.day) { $id = ItemId $it; $total[$id] = 1 + $total[$id] } }
     foreach ($it in $s.items) {
-      if (-not $it.ok -or -not $it.day -or $it.day -lt $from) { continue }
-      $id = if ($it.key) { $it.key } else { '{0:yyyyMMdd}|{1}' -f $it.day, $it.name }
-      if ($tried[$id]) { continue }
-      if ($it.key -and $State.done[$it.key]) { $tried[$id] = 1; continue }
-      if ($it.key -and (Register $it.key $it.n)) { $tried[$id] = 1; Log "이미 받은 묶음 등록: $($it.key) $($it.n)장"; continue }
-      # 파일명이 없는 것은 저장하고 나면 이름이 뜨므로, 같은 날 같은 모양이 여러 개여도 차례로 처리 (최대 12번)
-      if (-not $it.key) { if (++$blank[$id] -gt 12) { $tried[$id] = 1; [void]$Warn.Add("사진 저장 실패: $id 이름이 계속 뜨지 않음"); continue }; $want = $it; break }
-      $want = $it; $tried[$id] = 1; break
+      if (-not $it.day -or $it.day -lt $from) { continue }
+      if ($it.key) {
+        if (-not $it.ok -or $tried[$it.key]) { continue }
+        if ($State.done[$it.key]) { $tried[$it.key] = 1; continue }
+        if (Register $it.key $it.n) { $tried[$it.key] = 1; Log "이미 받은 묶음 등록: $($it.key) $(Unit $it)"; continue }
+        $want = $it; $tried[$it.key] = 1; break
+      }
+      # 새 것이 앞에 오므로 앞에서부터 (전체 - 전에 받은 수)개가 새 것이고, 그중 이번에 받은 만큼 건너뜀
+      $id = ItemId $it; $pos = [int]$order[$id]; $order[$id] = $pos + 1
+      if (-not $it.ok -or $tried[$id]) { continue }
+      if ($pos -ge [int]$now[$id] -and $pos -lt [int]$total[$id] - [int]$before[$id]) { $want = $it; break }
     }
     if ($want) {
-      if (-not $want.key -and -not $waited[$want.name]) { $waited[$want.name] = 1; Start-Sleep 2; continue }  # 이름이 늦게 뜨는 경우 한 번 기다림
-      $t0 = (Get-Date).AddSeconds(-2)
+      if (-not $want.key -and -not $waited) { $waited = $true; Start-Sleep 2; continue }  # 이름이 늦게 뜨는 경우 한 번 기다림
+      if (++$tries -gt 300) { [void]$Warn.Add('사진 저장 실패: 너무 많아 중단함. 다시 실행하면 이어서 받음'); break }
+      $id = ItemId $want; $had = @{}
+      Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | ForEach-Object { $had[$_.Name] = 1 }
       $res = SaveOne $dw $want
-      if ($want.key) { $keys = @($want.key) }
-      else {
-        # 파일명이 안 보이는 묶음: 방금 생긴 파일로 묶음 이름을 알아냄
-        $keys = @(Get-ChildItem -LiteralPath $RecvDir -File | Where-Object { $_.CreationTime -ge $t0 -and $_.Name -match '^KakaoTalk_(\d{8}_\d{9})_' } | ForEach-Object { $null = $_.Name -match '^KakaoTalk_(\d{8}_\d{9})_'; $Matches[1] } | Sort-Object -Unique)
+      $files = @(Get-ChildItem -LiteralPath $RecvDir -File | Where-Object { -not $had[$_.Name] -and $_.Extension -notin '.tmp', '.part', '.crdownload' })
+      $keys = @($files | ForEach-Object { KeyOf $_.Name } | Where-Object { $_ } | Sort-Object -Unique)
+      $got = ''
+      if ($res.bad -eq 0) {
+        if ($want.key) { if (Register $want.key $want.n) { $got = $want.key } }
+        elseif ($keys.Count -eq 1) { if (Register $keys[0] $want.n) { $got = $keys[0] } }
+        if (-not $got -and $keys.Count -eq 0) { $got = RegisterOther @($files | ForEach-Object FullName) $want.day $want.n }
       }
-      if ($res.bad -eq 0 -and $keys.Count -eq 1 -and (Register $keys[0] $want.n)) { $new += $res.good; Log "사진 저장: $($keys[0]) $($want.n)장" }
-      else { [void]$Warn.Add("사진 저장 실패: $('{0:yyyy-MM-dd}' -f $want.day) $($want.name) 성공 $($res.good) / 실패 $($res.bad)") }
+      if ($got) { $new += $res.good; Log "저장: $('{0:yyyy-MM-dd}' -f $want.day) $(Unit $want) $(@($files | ForEach-Object Name)[0])" }
+      else { [void]$Warn.Add("사진 저장 실패: $('{0:yyyy-MM-dd}' -f $want.day) $(Unit $want) 성공 $($res.good) / 실패 $($res.bad) / 새 파일 $($files.Count)") }
+      if (-not $want.key) {
+        # 저장한 뒤 이름이 떠서 목록에서 빠졌으면 그대로, 여전히 이름이 없으면 센 만큼 건너뜀
+        Start-Sleep -Milliseconds 500
+        $left = @((ScanDrawer $dw).items | Where-Object { -not $_.key -and $_.day -and (ItemId $_) -eq $id }).Count
+        if ($left -ge [int]$total[$id]) { if ($got) { $State.done[$got].item = $id; SaveState }; $now[$id] = 1 + $now[$id]; if ($now[$id] -gt 60) { $tried[$id] = 1 } }
+      }
       continue
     }
     if ($s.heads | Where-Object { $_.d -lt $from -and $_.y -lt $b.Bottom - 100 * $dk }) { break }
@@ -333,17 +373,24 @@ function KeepFiles {
     $day = $key.Substring(0, 4) + '-' + $key.Substring(4, 2) + '-' + $key.Substring(6, 2)
     $gone = @($g.files | Where-Object { -not (Test-Path -LiteralPath $_) })
     if ($gone.Count) { Log "주의: 받은 파일이 없어 보관하지 못함: $key" }
-    else { foreach ($f in $g.files) { CopyChecked $f (Join-Path $Keep "$($g.room)\사진\$day") ((Split-Path $f -Leaf) -replace ' \(\d+\)(?=\.\w+$)', ''); $c++ } }
+    else {
+      $i = 0
+      foreach ($f in $g.files) {
+        # 보관할 때는 이름을 KakaoTalk_묶음번호_순번 으로 맞춤
+        $leaf = Split-Path $f -Leaf; $no = if ($leaf -match "${key}_(\d+)") { $Matches[1] } else { '{0:D2}' -f $i }
+        CopyChecked $f (Join-Path $Keep "$($g.room)\사진\$day") "KakaoTalk_${key}_$no$([IO.Path]::GetExtension($leaf))"; $c++; $i++
+      }
+    }
     $g.kept = $true; SaveState
   }
-  if ($c) { Log "보관 폴더에 복사: 사진 $c 장" }
+  if ($c) { Log "보관 폴더에 복사: $c 개" }
   # 내보낸 대화는 최근 10개만 남김 (이 프로그램이 만든 파일)
   Get-ChildItem $ChatDir -Filter '대화_*.txt' | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item
 }
 
 function CloseRoomUi($wasOpened) {
-  try { CloseLeftovers; $dx = Win '채팅방 서랍'; if ($dx) { Press (Find $dx $CT::Button '^닫기$' | Where-Object { $_.Current.ClassName -eq 'ControlButton' } | Select-Object -First 1); Start-Sleep 1 } } catch { }
-  try { if ($wasOpened -eq $true) { $rw = Win $RoomName; if ($rw) { Press (Find $rw $CT::Button '^닫기$' | Where-Object { $_.Current.ClassName -eq 'ControlButton' } | Select-Object -First 1); Start-Sleep 1 } } } catch { }
+  try { CloseLeftovers; $dx = Win '채팅방 서랍'; if ($dx) { Press (Find $dx $CT::Button '^닫기$' | Where-Object { $_.Current.ClassName -match '^ControlButton' } | Select-Object -First 1); Start-Sleep 1 } } catch { }
+  try { if ($wasOpened -eq $true) { $rw = Win $RoomName; if ($rw) { Press (Find $rw $CT::Button '^닫기$' | Where-Object { $_.Current.ClassName -match '^ControlButton' } | Select-Object -First 1); Start-Sleep 1 } } } catch { }
 }
 
 $code = 0

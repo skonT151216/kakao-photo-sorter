@@ -6,7 +6,7 @@ permissions: { contents: write }
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env: { PYTHONUTF8: '1' }
     steps:
       - uses: actions/checkout@v4
@@ -32,13 +32,21 @@ jobs:
           python -m pip install --quiet PySide6-Essentials
           pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake tests/fake_kakao.py
           python tests/test_open.py fake/KakaoTalkUI/KakaoTalkUI.exe
+      - name: 가짜 카카오톡으로 저장·동영상·정리 시험
+        run: |
+          pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake2 tests/fake_room.py
+          python tests/test_save.py fake2/KakaoTalkUI/KakaoTalkUI.exe
+      - name: 업데이트 시험
+        run: python tests/test_update.py dist/KakaoPhotoSorter.exe
       - name: 배포
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           $v = (Select-String -Path src\app.py -Pattern "VERSION = '([\d.]+)'").Matches[0].Groups[1].Value
+          python tests/notes.py $v notes.md
+          if ($LASTEXITCODE -ne 0) { throw 'CHANGES.md 에 이 버전의 바뀐 점이 없음' }
           Copy-Item dist\KakaoPhotoSorter.exe KakaoPhotoSorter_Setup.exe
           gh release view "v$v" 2>$null
-          if ($LASTEXITCODE -eq 0) { gh release upload "v$v" KakaoPhotoSorter_Setup.exe --clobber }
-          else { gh release create "v$v" KakaoPhotoSorter_Setup.exe --target $env:GITHUB_SHA --title "카톡 사진 정리 $v" --notes "KakaoPhotoSorter_Setup.exe 를 내려받아 실행하세요." }
+          if ($LASTEXITCODE -eq 0) { gh release upload "v$v" KakaoPhotoSorter_Setup.exe --clobber; gh release edit "v$v" --notes-file notes.md }
+          else { gh release create "v$v" KakaoPhotoSorter_Setup.exe --target $env:GITHUB_SHA --title "카톡 사진 정리 $v" --notes-file notes.md }
           if ($LASTEXITCODE -ne 0) { throw '배포 실패' }

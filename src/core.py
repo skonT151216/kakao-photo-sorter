@@ -8,7 +8,7 @@ except ImportError: msvcrt = None
 HOME = os.path.join(os.path.expanduser('~'), 'KakaoPhotoSorter')      # 설정과 기록. AppData 는 쓰지 않음
 SORT = os.path.join(HOME, 'sort.json'); STATE = os.path.join(HOME, 'state.json'); CONFIG = os.path.join(HOME, 'settings.json')
 os.makedirs(HOME, exist_ok=True)
-DEFAULT = dict(rooms=[], keep=os.path.join(os.path.expanduser('~'), '카톡사진보관'), target='', auto=True, days=[0, 1, 2, 3, 4], time='11:00')
+DEFAULT = dict(rooms=[], keep=os.path.join(os.path.expanduser('~'), '카톡사진보관'), target='', auto=True, days=[0, 1, 2, 3, 4], time='11:00', video=True)
 ACT = ('수업|특강|체험|행사|대회|경기|캠프|축제|캠페인|연수|협의회|동아리|워크숍|교육|공연(?!장)|전시|견학|탐방|봉사|'
        '입학식|개학식|졸업식|방학식|수료식|임명장 수여|선거|토론회|간담회|콘서트|플로깅|발표회|체육대회|부스|환영회|실습|놀이|상담|멘토링')
 CLASS_RX = re.compile(r'^\s*(\d)\s*(?:[-–]|학년)\s*(\d{1,2})\s*(?:반)?\s*(?:[\(\[]?\s*(\d)\s*교시\s*[\)\]]?)?\s*[:,]?\s*(.+)$')
@@ -19,6 +19,13 @@ def log(m):
     line = '%s [분류] %s' % (dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), m)
     with open(os.path.join(HOME, 'log_%s.txt' % dt.date.today().strftime('%Y%m')), 'a', encoding='utf-8') as f: f.write(line + '\n')
     if sys.stdout: print(line)
+
+VIDEO = ('.mp4', '.mov', '.avi', '.mkv', '.wmv', '.m4v', '.3gp', '.webm')
+def is_video(f): return os.path.splitext(f)[1].lower() in VIDEO
+def amount(files): return ('동영상 %d개' if files and is_video(files[0]) else '사진 %d장') % len(files)
+def minute(key):
+    """묶음이 올라온 시각(분). 동영상은 파일 이름에 시각이 없을 수 있음 → None"""
+    h, m = int(key[9:11]), int(key[11:13]); return h * 60 + m if h < 24 and m < 60 else None
 
 CONF = {}
 def settings():
@@ -67,7 +74,7 @@ def missing():
         if not B or not glob.glob(os.path.join(rd, '대화', '대화_*.txt')): continue
         first = min(B)[:8]; R = analyse_room(rd); used = {r['i'] for r in R.values()}
         for i, x in enumerate(chat(rd)):
-            if x['n'] and x['d'] >= first and i not in used: out.append((x['d'], '[%s] %s.%s %02d:%02d %s %d장' % (room, x['d'][4:6], x['d'][6:], x['t'] // 60, x['t'] % 60, person(x['who']), x['n'])))
+            if x['n'] and x['d'] >= first and i not in used and (CONF['video'] or not x['v']): out.append((x['d'], '[%s] %s.%s %02d:%02d %s %s' % (room, x['d'][4:6], x['d'][6:], x['t'] // 60, x['t'] % 60, person(x['who']), ('동영상 %d개' if x['v'] else '사진 %d장') % x['n'])))
     return out
 
 def person(n):
@@ -86,7 +93,7 @@ def chat(rd):
         if m: M.append(dict(d=d, t=(int(m[3]) % 12 + (12 if m[2] == '오후' else 0)) * 60 + int(m[4]), who=m[1], x=m[5]))
         elif M and d and not re.search(r'님이 (나갔|.*초대)', l): M[-1]['x'] += '\n' + l
     for x in M:
-        x['x'] = x['x'].strip(); m = re.fullmatch(r'사진(?: (\d+)장)?', x['x']); x['n'] = int(m[1] or 1) if m else 0
+        x['x'] = x['x'].strip(); m = re.fullmatch(r'(사진|동영상)(?: (\d+)[장개])?', x['x']); x['n'] = int(m[2] or 1) if m else 0; x['v'] = bool(m) and m[1] == '동영상'
     return M
 
 def bundles(rd):
@@ -108,10 +115,12 @@ def analyse():
 
 def analyse_room(rd):
     M, B, R, used = chat(rd), bundles(rd), {}, {}
-    for k, fs in sorted(B.items()):
-        t = int(k[9:11]) * 60 + int(k[11:13])
-        c = [i for i, x in enumerate(M) if x['n'] == len(fs) and x['d'] == k[:8] and abs(x['t'] - t) <= 1 and i not in used]
-        R[k] = dict(key=k, files=fs, i=c[0] if len(c) == 1 else None, cap='', who=M[c[0]]['who'] if len(c) == 1 else '')
+    # 시각을 아는 묶음부터 대화의 '사진 N장'·'동영상'과 짝지음. 시각을 모르는 동영상은 그날 남은 것이 하나뿐일 때만
+    for k, fs in sorted(B.items(), key=lambda z: (minute(z[0]) is None, z[0])):
+        t = minute(k); v = is_video(fs[0])
+        c = [i for i, x in enumerate(M) if x['n'] == len(fs) and x['v'] == v and x['d'] == k[:8] and (t is None or abs(x['t'] - t) <= 1) and i not in used]
+        if t is None and sum(1 for q in B if q[:8] == k[:8] and minute(q) is None and is_video(B[q][0])) > 1: c = []
+        R[k] = dict(key=k, files=fs, i=c[0] if len(c) == 1 else None, cap='', who=M[c[0]]['who'] if len(c) == 1 else '', t=t if t is not None else (M[c[0]]['t'] if len(c) == 1 else None))
         if len(c) == 1: used[c[0]] = k
     claimed = set()
     for r in R.values():                                  # 1) 사진 바로 뒤(10분 안)의 같은 사람 글. 연달아 올린 묶음은 설명을 함께 씀
@@ -138,7 +147,7 @@ def analyse_room(rd):
         r['auto'] = parse(r['cap']); r['cands'] = []
     return R
 
-def tail(s): return re.sub(r'\s*(?:활동)?\s*(?:사진)?\s*(?:입니다|이에요|예요|이예요|했습니다|했어요)?\s*[.!~^ㅎㅋ♡♥❤️🤍🩵]*$', '', s.strip()).strip()
+def tail(s): return re.sub(r'\s*(?:활동)?\s*(?:사진|동영상|영상)?\s*(?:입니다|이에요|예요|이예요|했습니다|했어요)?\s*[.!~^ㅎㅋ♡♥❤️🤍🩵]*$', '', s.strip()).strip()
 
 def parse(cap):
     """설명이 분명하면 (활동명, 파일머리) 를 돌려줌"""
@@ -161,7 +170,7 @@ def named(ALL, S):
             if p: out.append((x['d'], x['t'], person(x['who']), p[0], ''))
     for k, v in S.items():
         if v.get('how') == '직접 정함' and v.get('folder') and v.get('files'):
-            out.append((k[:8], int(k[9:11]) * 60 + int(k[11:13]), v.get('who') or v['files'][0].split('_')[-2], v['folder'].split(' ', 1)[1], k))
+            out.append((k[:8], minute(k) if minute(k) is not None else 720, v.get('who') or v['files'][0].split('_')[-2], v['folder'].split(' ', 1)[1], k))
     return out
 
 def themes(names):
@@ -176,7 +185,7 @@ def themes(names):
 
 def cands(r, ALL, N):
     """후보 [이름, 근거]. 가능성이 높은 순서"""
-    out = []; day = r['key'][:8]; t = int(r['key'][9:11]) * 60 + int(r['key'][11:13]); d0 = dt.datetime.strptime(day, '%Y%m%d')
+    out = []; day = r['key'][:8]; t = r['t'] if r.get('t') is not None else 720; d0 = dt.datetime.strptime(day, '%Y%m%d')
     def add(s, why):
         s = clean(re.sub(r'^((오늘|내일|어제|\d+교시|지금|이번|아침|그리고|다음)\s+)+', '', s.strip()))
         if 4 <= len(s) <= 40 and s not in [o[0] for o in out]: out.append([s, why])
@@ -187,7 +196,7 @@ def cands(r, ALL, N):
     for th in themes(around):
         hit = next((x for x in same if th in x[3]), None)
         if hit: add(th, '%s 글, 며칠 사이 공통 주제' % say(hit))
-    for x in same: add(x[3], '%s 글 (%d분 차이)' % (say(x), abs(x[1] - t)))
+    for x in same: add(x[3], '%s 글 (%d분 차이)' % (say(x), abs(x[1] - t)) if r.get('t') is not None else '%s 글 (같은 날)' % say(x))
     for M in ALL.values():
         for x in M:
             if x['d'] == day and not x['n'] and not parse(x['x']):
@@ -235,7 +244,7 @@ def already(S, r):
 def finish(S, r, name, head, how):
     out = upload(r, name, head)
     S[r['key']] = dict(status='올림', folder=folder(r['key'], name), files=[os.path.basename(p) for p in out], md5=sorted(md5(f) for f in r['files']), who=person(r['who']), how=how, when=dt.datetime.now().isoformat('T', 'seconds')); save(S)
-    log('정리함: %s <- %s %d장 (%s)' % (folder(r['key'], name), person(r['who']), len(out), how))
+    log('정리함: %s <- %s %s (%s)' % (folder(r['key'], name), person(r['who']), amount(out), how))
 
 def run(plan=False):
     with Lock():
@@ -249,14 +258,14 @@ def run(plan=False):
                 else: S[k] = dict(status='올리지 않음', how='다른 방과 같은 사진 ' + dup, when=dt.datetime.now().isoformat('T', 'seconds')); save(S); log('다른 방과 같은 사진이라 건너뜀: ' + k)
                 continue
             if r['auto']:
-                if plan: print('올림  ', '[%s]' % r['room'], folder(k, r['auto'][0]), '|', r['auto'][1] + person(r['who']), len(r['files']), '장')
+                if plan: print('올림  ', '[%s]' % r['room'], folder(k, r['auto'][0]), '|', r['auto'][1] + person(r['who']), amount(r['files']))
                 else: finish(S, r, r['auto'][0], r['auto'][1], '자동')
             else:
                 hold += 1
-                if plan: print('확인  ', k, '[%s]' % r['room'], person(r['who']), len(r['files']), '장 | 설명:', r['cap'].replace('\n', ' ')[:40] or '없음', '| 추정:', guess(r) or '(비워 둠)', '| 후보:', r['cands'])
+                if plan: print('확인  ', k, '[%s]' % r['room'], person(r['who']), amount(r['files']), '| 설명:', r['cap'].replace('\n', ' ')[:40] or '없음', '| 추정:', guess(r) or '(비워 둠)', '| 후보:', r['cands'])
         miss = missing()
-        for m in miss: log('빠진 사진: ' + m[1])
-        if not plan: log('이름이 필요한 사진 %d묶음' % hold)
+        for m in miss: log('빠진 것: ' + m[1])
+        if not plan: log('이름이 필요한 사진·동영상 %d묶음' % hold)
         recent = [m for m in miss if m[0] >= (dt.date.today() - dt.timedelta(days=3)).strftime('%Y%m%d')]   # 오래된 것(기한 만료 등)은 기록만
         return [m[1] for m in recent]
 
