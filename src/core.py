@@ -73,8 +73,13 @@ def missing():
         rd = roomdir(room); B = bundles(rd)
         if not B or not glob.glob(os.path.join(rd, '대화', '대화_*.txt')): continue
         first = min(B)[:8]; R = analyse_room(rd); used = {r['i'] for r in R.values()}
+        spare = {}                               # 받았지만 어느 글의 것인지 모르는 동영상은 그날 수만큼 받은 것으로 침
+        for r in R.values():
+            if r['i'] is None and is_video(r['files'][0]): spare[r['key'][:8]] = spare.get(r['key'][:8], 0) + 1
         for i, x in enumerate(chat(rd)):
-            if x['n'] and x['d'] >= first and i not in used and (CONF['video'] or not x['v']): out.append((x['d'], '[%s] %s.%s %02d:%02d %s %s' % (room, x['d'][4:6], x['d'][6:], x['t'] // 60, x['t'] % 60, person(x['who']), ('동영상 %d개' if x['v'] else '사진 %d장') % x['n'])))
+            if not (x['n'] and x['d'] >= first and i not in used and (CONF['video'] or not x['v'])): continue
+            if x['v'] and spare.get(x['d'], 0) > 0: spare[x['d']] -= 1; continue
+            out.append((x['d'], '[%s] %s.%s %02d:%02d %s %s' % (room, x['d'][4:6], x['d'][6:], x['t'] // 60, x['t'] % 60, person(x['who']), ('동영상 %d개' if x['v'] else '사진 %d장') % x['n'])))
     return out
 
 def person(n):

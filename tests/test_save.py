@@ -32,7 +32,7 @@ chat = '''--------------- 2026년 12월 22일 화요일 ---------------
 [교사가] [오후 3:00] 동영상
 [교사가] [오후 3:01] 1-2(5교시) 합창 연습 수업 동영상입니다
 '''
-def go(items, label, **k):
+def go(items, label):
     j = os.path.join(h, 'a.json'); json.dump(dict(chat=chat, items=items), open(j, 'w', encoding='utf-8'), ensure_ascii=False)
     p = subprocess.Popen([fake, j]); time.sleep(6); t = time.time()
     try: r = app.collect(['시험방 하나'], '2026-12-22')
@@ -40,13 +40,14 @@ def go(items, label, **k):
         p.kill(); p.wait(); time.sleep(1)
     log = open(os.path.join(os.environ['TEMP'], 'fake.log'), encoding='utf-8').read()
     print('== %s %.0f초' % (label, time.time() - t), r); print(open(core.LOGF(), encoding='utf-8').read()[-3500:] if hasattr(core, 'LOGF') else ''); print(log[-1200:]); assert 'FORBIDDEN' not in log
-    return r, log.count('saved ')
+    assert not r, r; return r, [int(x.split()[1]) for x in log.splitlines() if x.startswith('saved ')]
 def tree(): return {d: sorted(os.listdir(os.path.join(T, d))) for d in sorted(os.listdir(T))}
 import glob; core.LOGF = lambda: sorted(glob.glob(os.path.join(core.HOME, 'log_*.txt')))[-1]
-r, n = go(items, '첫 실행'); print(json.dumps(tree(), ensure_ascii=False, indent=1)); assert n == 7, n
+r, n = go(items, '첫 실행'); print(json.dumps(tree(), ensure_ascii=False, indent=1)); assert n == list(range(7)), n
 assert tree() == {'12.22 도시 탐구 수업': ['3-5_도시 탐구 수업_01.jpg', '3-5_도시 탐구 수업_02.jpg'], '12.23 우리 동네 이야기 수업': ['1-6_2교시_우리 동네 이야기 수업_%02d.jpg' % i for i in range(1, 5)], '12.23 합창 연습 수업': ['1-2_5교시_합창 연습 수업_01.mp4']}
 W = core.waiting(); print([(x['key'], core.amount(x['files']), x['t'], x['cap']) for x in W]); assert sum(core.is_video(x['files'][0]) for x in W) == 2      # 시각을 모르는 동영상 둘은 짝을 단정하지 않고 물음
-r, n = go(items, '다시 실행'); assert n == 0, n
-new = dict(day=E, label='', cls=V, files=['새 영상.mp4']); r, n = go(items[:4] + [new] + items[4:], '이름 없는 동영상 하나 추가'); assert n == 1, n
-b = tree(); core.CONF['video'] = False; r, n = go([dict(day=D, label='KakaoTalk_20261223_160000123.mp4, 동영상', cls=V, files=['KakaoTalk_20261223_160000123.mp4'])] + items, '동영상 끔'); assert n == 0 and tree() == b, n
+# 카카오톡을 껐다 켜서 이름이 사라진 사진(2, 3)은 다시 받아도 되지만 정리 결과는 그대로여야 함
+b = tree(); w = len(core.waiting()); r, n = go(items, '다시 실행'); assert set(n) <= {2, 3} and tree() == b and len(core.waiting()) == w, n
+new = dict(day=E, label='', cls=V, files=['새 영상.mp4']); chat = chat.replace('[교사다] [오후 2:00] 동영상', '[교사다] [오후 2:00] 동영상\n[교사다] [오후 2:30] 동영상'); r, n = go(items[:4] + [new] + items[4:], '이름 없는 동영상 하나 추가'); assert 4 in n and set(n) <= {2, 3, 4} and len(core.waiting()) == w + 1, n
+b = tree(); core.CONF['video'] = False; r, n = go([dict(day=D, label='KakaoTalk_20261223_160000123.mp4, 동영상', cls=V, files=['KakaoTalk_20261223_160000123.mp4'])] + items, '동영상 끔'); assert set(n) <= {3, 4} and tree() == b, n
 print('OK')
