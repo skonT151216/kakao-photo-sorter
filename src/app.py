@@ -41,7 +41,7 @@ def collect(rooms, since='', on=None):
 # ---------------------------------------------------------------- 예약
 def exe(): return ('"%s"' % sys.executable, '--auto') if getattr(sys, 'frozen', False) else ('"%s"' % sys.executable, '"%s" --auto' % os.path.abspath(__file__))
 def ps(script):
-    p = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; " + script],
+    p = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; " + script + '\nexit 0'],
                        capture_output=True, encoding='utf-8', errors='replace', creationflags=NOWIN)
     if p.returncode: raise RuntimeError((p.stderr or p.stdout).strip()[:300])
     return p.stdout
