@@ -378,7 +378,7 @@ function ScanDrawer($dw) {
   $sig = New-Object Collections.ArrayList
   $items = foreach ($e in @(Find $dw $CT::ListItem '')) {
     $cls = $e.Current.ClassName -replace '_QMLTYPE.*$', ''; if ($cls -notmatch 'DrawerContents') { continue }
-    $r = $e.Current.BoundingRectangle; $nm = $e.Current.Name; $key = ''; $cnt = 1; $day = $null; [void]$sig.Add('{0}@{1}' -f $nm, $r.Y)
+    $r = $e.Current.BoundingRectangle; $nm = $e.Current.Name; $key = ''; $cnt = 1; $day = $null; [void]$sig.Add("$nm@$($r.Y)")
     $photo = $cls -match 'ContentsPhoto|ContentsImages'
     $video = -not $photo -and ($cls -match 'Video|Movie|Media' -or $nm -match '동영상' -or ($nm -split ', ')[0] -match $VideoRx)
     if (-not $photo -and -not $kinds[$cls]) { $kinds[$cls] = 1; Log "서랍 항목 종류: $cls (동영상 $video)" | Out-Null }
@@ -457,7 +457,7 @@ function SavePhotos([datetime]$from, [bool]$video) {
   $dw = WaitFor { Win '채팅방 서랍' } 10 '채팅방 서랍'; Unhide $dw
   # 다른 방의 서랍이 열려 있지 않은지 확인
   [void](WaitFor { Find $dw $CT::Text $RoomTitleRx | Select-Object -First 1 } 10 '서랍의 채팅방 제목')
-  try { [void](WaitFor { (ScanDrawer $dw).sig } 15 '서랍 사진 목록') } catch { Log '서랍에 사진이나 동영상이 보이지 않음'; CloseDrawer; return }
+  try { [void](WaitFor { (ScanDrawer $dw).sig } 15 '서랍 사진 목록') } catch { if ($_.Exception.Message -notmatch '^기다렸지만') { throw }; Log '서랍에 사진이나 동영상이 보이지 않음'; CloseDrawer; return }
   $h = [IntPtr]$dw.Current.NativeWindowHandle; $b = $dw.Current.BoundingRectangle
   $wx = [int]($b.X + $b.Width * 0.7); $wy = [int]($b.Y + $b.Height * 0.65); $dk = [KU]::K($h)
   $tried = @{}; $waited = $false; $same = 0; $prev = ''; $tries = 0; $stuck = 0
