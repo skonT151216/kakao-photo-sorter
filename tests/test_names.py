@@ -1,4 +1,4 @@
-"""사진 이름 정하기 창: 비슷한 묶음이 미리 골라지고, 이름 한 번으로 모두 정리되는지. 화면은 names_*.png 로 남김 (자료는 모두 지어낸 것)"""
+"""사진 이름 정하기 창: 비슷한 묶음이 미리 골라지고, 이름 한 번으로 모두 정리되는지. (자료는 모두 지어낸 것)"""
 import os,sys,tempfile
 if sys.stdout: sys.stdout.reconfigure(encoding='utf-8')
 h=tempfile.mkdtemp(); os.environ['HOME']=os.environ['USERPROFILE']=h; sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','src'))
@@ -19,7 +19,7 @@ for d,_ in L:
 os.makedirs(f'{K}/{A}/대화');open(f'{K}/{A}/대화/대화_20261228_1.txt','w',encoding='utf-8-sig').write('\n'.join(txt))
 print([[r['key'][9:13] for r in g] for g in core.similar([r for r in core.waiting(True) if r['key'][:8]=='20261224'])])
 w=app.root(); w.geometry("200x100+0+0"); w.update()
-S=lambda n: (w.update(), ImageGrab.grab(**({} if os.name=='nt' else dict(xdisplay=os.environ['DISPLAY']))).save(f'names_{n}.png'))
+S=lambda n: os.environ.get('SHOT') and (w.update(), ImageGrab.grab(**({} if os.name=='nt' else dict(xdisplay=os.environ['DISPLAY']))).save(f'names_{n}.png'))
 top=lambda: [c for c in w.winfo_children() if c.winfo_class()=='Toplevel'][0]
 def a(): S('n1'); u=top().ui; u['var'].set('3학년 합창 발표'); w.after(300,b)
 def b(): S('n2'); top().ui['ok'](); w.after(4000,c)
