@@ -33,6 +33,8 @@ $LogFile   = Join-Path $HomeDir ('log_{0:yyyyMM}.txt' -f (Get-Date))
 function Retry([scriptblock]$b) { for ($q = 1; ; $q++) { try { return (& $b) } catch { if ($q -ge 8) { throw }; Start-Sleep -Milliseconds (150 * $q) } } }
 function Log($m) { $l = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $m; try { Retry { [IO.File]::AppendAllText($LogFile, $l + "`r`n", [Text.Encoding]::UTF8) } } catch { }; Write-Output $l }
 
+# 값을 돌려주는 함수 안에서 쓰는 기록. 돌려주는 값에 섞이지 않게 화면에는 따로 내보냄
+function Say($m) { $l = Log $m; [Console]::Out.WriteLine($l); [Console]::Out.Flush() }
 # 상태: done = 묶음별 저장 기록
 $State = @{ rooms = @{}; done = @{}; fail = @{}; way = 0 }   # rooms = 방별 마지막 성공 시각, '_분류' = 드라이브 넣기 성공 시각
 if (Test-Path $StateFile) {
@@ -222,7 +224,7 @@ function Opened($old) {
     try {
       $h = [int]$w.Current.NativeWindowHandle
       if ($old -contains $h -or $w.Current.Name -match '^(카카오톡|컨텍스트 메뉴|채팅방 서랍)$') { continue }
-      if ((Find $w $CT::Button '^더보기$') -and (Find $w $CT::Text $RoomTitleRx)) { $script:RoomHwnd = $h; $null = Log '채팅방 창 이름이 방 이름과 달라 창 안의 제목으로 확인함'; return $w }
+      if ((Find $w $CT::Button '^더보기$') -and (Find $w $CT::Text $RoomTitleRx)) { $script:RoomHwnd = $h; Say '채팅방 창 이름이 방 이름과 달라 창 안의 제목으로 확인함'; return $w }
     } catch { }
   }
 }
@@ -234,7 +236,7 @@ function TryOpen($main, $hit) {
   $list = if ($Ways) { @($Ways.Split(',') | ForEach-Object { [int]$_ }) } else { @(@([int]$State.way, 1, 2, 3, 4, 5) | Where-Object { $_ } | Select-Object -Unique) }
   foreach ($way in $list) {
     $r = $hit.e.Current.BoundingRectangle; $cx = [int]($r.X + $r.Width / 2); $cy = [int]($r.Y + $r.Height / 2); $note = ''
-    if ((Norm $hit.e.Current.Name) -notmatch $RoomItemRx) { $null = Log '목록이 바뀌어 방을 다시 찾음'; return $false }
+    if ((Norm $hit.e.Current.Name) -notmatch $RoomItemRx) { Say '목록이 바뀌어 방을 다시 찾음'; return $false }
     try {
       switch ($way) {
         1 { [KU]::Click($mh, $cx, $cy, 2) }
@@ -253,16 +255,16 @@ function TryOpen($main, $hit) {
           finally { if (-not $was) { [KU]::Top($mh, $false) } }
         }
       }
-      if (-not $note) { [void](WaitFor { Opened $old } 4 '채팅방 창'); if ($State.way -ne $way) { $State.way = $way; SaveState }; $null = Log "방 열기 성공: $($WayName[$way])"; return $true }
+      if (-not $note) { [void](WaitFor { Opened $old } 4 '채팅방 창'); if ($State.way -ne $way) { $State.way = $way; SaveState }; Say "방 열기 성공: $($WayName[$way])"; return $true }
     } catch { $note = $_.Exception.Message }
-    $null = Log "방 열기 안 됨: $($WayName[$way]) ($note)"
+    Say "방 열기 안 됨: $($WayName[$way]) ($note)"
   }
   # 왜 안 열리는지 다음에 알 수 있도록 상황을 기록
   try {
     $c = $hit.e.Current; $r = $c.BoundingRectangle; $pt = @($hit.e.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName -replace 'PatternIdentifiers.Pattern', '' }) -join ','
-    $null = Log "점검: 항목 종류 $($c.ClassName -replace '_QMLTYPE.*$', ''), 동작 $pt, 자리 $([int]$r.X),$([int]$r.Y) $([int]$r.Width)x$([int]$r.Height), 배율 $([Math]::Round([KU]::K($mh) * 200))%, 그 자리의 창이 카카오톡인지 $([KU]::RootAt([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) -eq $mh)"
-    $null = Log "점검: 창 $(@(Wins | ForEach-Object { WinNote $_ }) -join ' ')"
-    $null = Log "점검: 주 창의 버튼 $(@(Find $main $CT::Button '.' | ForEach-Object { $x = Norm $_.Current.Name; if ($x.Length -le 12) { $x } } | Select-Object -Unique -First 25) -join ' / ')"
+    Say "점검: 항목 종류 $($c.ClassName -replace '_QMLTYPE.*$', ''), 동작 $pt, 자리 $([int]$r.X),$([int]$r.Y) $([int]$r.Width)x$([int]$r.Height), 배율 $([Math]::Round([KU]::K($mh) * 200))%, 그 자리의 창이 카카오톡인지 $([KU]::RootAt([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) -eq $mh)"
+    Say "점검: 창 $(@(Wins | ForEach-Object { WinNote $_ }) -join ' ')"
+    Say "점검: 주 창의 버튼 $(@(Find $main $CT::Button '.' | ForEach-Object { $x = Norm $_.Current.Name; if ($x.Length -le 12) { $x } } | Select-Object -Unique -First 25) -join ' / ')"
   } catch { }
   throw "채팅방 창을 열지 못함. 카카오톡에서 '$RoomName' 방을 직접 열어 둔 채로 다시 눌러 주세요"
 }
@@ -299,10 +301,10 @@ function OpenRoom {
     $why = $_.Exception.Message
     if (-not $Ask -or -not (Get-Process KakaoTalkUI -ErrorAction SilentlyContinue)) { throw }
     # 화면에 안내를 띄우고 사용자가 직접 열어 주기를 기다림. 직접 연 방은 닫지 않음
-    $null = Log "직접 열어 주기를 기다림: $why"
+    Say "직접 열어 주기를 기다림: $why"
     [Console]::Out.WriteLine("HELP`t$RoomName"); [Console]::Out.Flush()
     try { [void](WaitFor { RoomWin } $AskSec '직접 연 채팅방 창') } catch { throw $why } finally { [Console]::Out.WriteLine("HELP`t"); [Console]::Out.Flush() }
-    $null = Log '직접 연 채팅방 창으로 이어서 함'; Start-Sleep 1; return $false
+    Say '직접 연 채팅방 창으로 이어서 함'; Start-Sleep 1; return $false
   }
 }
 
@@ -400,7 +402,7 @@ function WaitSaved($dw, $video) {
     try {   # 창이 막 닫히는 순간에는 읽기 오류가 날 수 있음
       foreach ($w in @(Wins) + @(Find $dw $CT::Window '')) {
         if ($w.Current.ClassName -eq '#32770') { $asks = $true; break }
-        $n = "$($w.Current.Name)"; if ($n -match '저장|다운|알림|오류|만료' -and -not $told[$n]) { $told[$n] = 1; $tx = @(Find $w $CT::Text '.' | ForEach-Object { $_.Current.Name } | Select-Object -First 4) -join ' / '; $null = Log "저장 중에 뜬 창: '$n' $tx" }
+        $n = "$($w.Current.Name)"; if ($n -match '저장|다운|알림|오류|만료' -and -not $told[$n]) { $told[$n] = 1; $tx = @(Find $w $CT::Text '.' | ForEach-Object { $_.Current.Name } | Select-Object -First 4) -join ' / '; Say "저장 중에 뜬 창: '$n' $tx" }
       }
     } catch { }
     if ($asks) { throw '저장할 곳을 묻는 창이 떠서 그만둠' }
@@ -438,7 +440,7 @@ function ItemId($it) { '{0}|{1:yyyyMMdd}|{2}|{3}' -f $RoomSafe, $it.day, $(if ($
 function Failed($id, $msg) {
   if ($failNow[$id]) { [void]$Warn.Add("사진 저장 실패: $msg"); return }
   $failNow[$id] = 1; $State.fail[$id] = 1 + [int]$State.fail[$id]; SaveState
-  if ($State.fail[$id] -ge 3) { $null = Log "건너뜀(세 번 실패): $msg" } else { [void]$Warn.Add("사진 저장 실패: $msg") }
+  if ($State.fail[$id] -ge 3) { Say "건너뜀(세 번 실패): $msg" } else { [void]$Warn.Add("사진 저장 실패: $msg") }
 }
 function RecvList { $m = @{}; Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | ForEach-Object { $m[$_.Name] = "$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }; return $m }
 # 화면을 내린 만큼을 앞뒤로 같은 항목의 자리를 견주어 구함. 알 수 없으면 $null

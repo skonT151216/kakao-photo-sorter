@@ -27,19 +27,43 @@ jobs:
           if ((Get-Content $t -Raw -Encoding UTF8) -ne 'OK') { Get-Content $t; throw '점검 실패' }
       - name: 윈도우 설치·예약·제거 시험
         run: python tests/test_windows.py dist/KakaoPhotoSorter.exe
-      - name: 가짜 채팅 목록에서 방 찾기 시험
-        run: |
-          python -m pip install --quiet PySide6-Essentials
-          pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake tests/fake_kakao.py
-          python tests/test_open.py fake/KakaoTalkUI/KakaoTalkUI.exe
-      - name: 가짜 카카오톡으로 저장·동영상·정리 시험
-        run: |
-          pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake2 tests/fake_room.py
-          python tests/test_save.py fake2/KakaoTalkUI/KakaoTalkUI.exe
       - name: 업데이트 시험
         run: python tests/test_update.py dist/KakaoPhotoSorter.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: setup, path: dist/KakaoPhotoSorter.exe, retention-days: 3 }
+  fake:
+    name: 가짜 카카오톡 시험
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env: { PYTHONUTF8: '1' }
+    strategy: { fail-fast: false, matrix: { kind: [open, save] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: python -m pip install --quiet pyinstaller pillow PySide6-Essentials
+      - name: 방 찾기·열기 시험
+        if: matrix.kind == 'open'
+        run: |
+          pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake tests/fake_kakao.py
+          python tests/test_open.py fake/KakaoTalkUI/KakaoTalkUI.exe
+      - name: 저장·동영상·정리 시험
+        if: matrix.kind == 'save'
+        run: |
+          pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake tests/fake_room.py
+          python tests/test_save.py fake/KakaoTalkUI/KakaoTalkUI.exe
+  release:
+    needs: [build, fake]
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    env: { PYTHONUTF8: '1' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@v4
+        with: { name: setup, path: dist }
       - name: 배포
-        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |

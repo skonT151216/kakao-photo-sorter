@@ -22,7 +22,7 @@ for args, title, want, text, extra, env in (
     reset(); p = subprocess.Popen([fake, *args]); time.sleep(6); t = time.time()
     try:
         r = run('-OpenOnly', '-Rooms', '시험방 하나', '-Keep', tempfile.mkdtemp(), *extra, **env); out = r.stdout + r.stderr; again = ''
-        if 'way=menu' in args: again = run('-OpenOnly', '-Rooms', '시험방 하나', '-Keep', tempfile.mkdtemp()).stdout
+        if 'way=menu' in args: p.kill(); p.wait(); p = subprocess.Popen([fake, *args]); time.sleep(6); again = run('-OpenOnly', '-Rooms', '시험방 하나', '-Keep', tempfile.mkdtemp()).stdout
     finally: p.kill(); p.wait()
     ok = r.returncode == want and text in out and 'FORBIDDEN' not in LOG() and (not again or ('방 열기 성공: 오른쪽' in again and '안 됨' not in again))
     bad += not ok; print('통과' if ok else '실패', title, '%.0f초' % (time.time() - t)); print('   ', (out + again).strip().replace('\n', '\n    '))
