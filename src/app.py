@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import core, update, ime
 
-NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.2.1'
+NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.3.0'
 F = '맑은 고딕' if os.name == 'nt' else 'Noto Sans CJK KR'
 BG, INK, SUB, LINE, BLUE, RED = '#ffffff', '#1f2328', '#5f6771', '#d9dde2', '#1a5fb4', '#b3261e'
 DAYS = '월화수목금토일'
@@ -150,51 +150,136 @@ def popup(t): t.deiconify(); t.wait_visibility(); t.grab_set(); t.focus_set()
 
 # ---------------------------------------------------------------- 사진 이름 정하기
 def name_window(w, items=None, blank=False):
+    """하루치를 한 화면에 모아 보여 주고, 비슷한 것끼리 미리 골라 둠. 고른 묶음에 이름을 한 번만 붙이면 됨"""
     from PIL import Image, ImageOps, ImageTk
+    SEL, SELB = '#e8f1fc', BLUE
     Q = core.waiting(True) if items is None else items
     if not Q: messagebox.showinfo(NAME, '이름이 필요한 사진이 없습니다.', parent=w); return
-    t = modal(w); t.title('사진 이름 정하기'); K = t.K; size(t, 880, 700, K)
-    body = tk.Frame(t, bg=BG); body.pack(fill='both', expand=True, padx=int(24 * K), pady=int(18 * K)); pos = [0]
-    def step(): pos[0] += 1; show()
+    t = modal(w); t.title('사진 이름 정하기'); K = t.K; size(t, 980, 780, K); t.minsize(int(820 * K), int(560 * K)); px = lambda n: int(n * K)
+    st = dict(items=list(Q), later=set(), day='', busy=False, auto='', draw=0); on = {}; cards = {}; pics = {}
+    top = tk.Frame(t, bg=BG); top.pack(fill='x', padx=px(24), pady=(px(16), px(4)))
+    hd = label(top, '', 15, b=True); hd.pack(side='left'); left = label(top, '', 10, SUB); left.pack(side='right')
+    label(t, '같은 활동으로 보이는 것을 미리 골라 두었습니다. 카드를 눌러 넣거나 뺀 뒤 이름을 한 번만 적으면 됩니다. 사진을 두 번 누르면 크게 보입니다.', 10, SUB, wraplength=px(920)).pack(fill='x', padx=px(24), pady=(0, px(8)))
+    foot = tk.Frame(t, bg=BG); foot.pack(side='bottom', fill='x', padx=px(24), pady=(px(8), px(16)))
+    mid = tk.Frame(t, bg=BG, highlightthickness=1, highlightbackground=LINE); mid.pack(fill='both', expand=True, padx=px(24))
+    cv = tk.Canvas(mid, bg='#f6f8fa', highlightthickness=0); sb = ttk.Scrollbar(mid, command=cv.yview); cv.configure(yscrollcommand=sb.set); sb.pack(side='right', fill='y'); cv.pack(side='left', fill='both', expand=True)
+    grid = tk.Frame(cv, bg='#f6f8fa'); win = cv.create_window(0, 0, window=grid, anchor='nw')
+    grid.bind('<Configure>', lambda _: cv.configure(scrollregion=cv.bbox('all')))
+    cv.bind('<Configure>', lambda ev: (cv.itemconfigure(win, width=ev.width), place()))
+    def wheel(ev):
+        if grid.winfo_reqheight() > cv.winfo_height(): cv.yview_scroll((-1 if ev.delta > 0 or ev.num == 4 else 1) * 2, 'units')
+    for x in ('<MouseWheel>', '<Button-4>', '<Button-5>'): t.bind(x, wheel)
+    # 아래: 이름, 후보, 버튼
+    r0 = tk.Frame(foot, bg=BG); r0.pack(fill='x'); cnt = label(r0, '', 11, b=True); cnt.pack(side='left')
+    ttk.Button(r0, text='모두 빼기', command=lambda: pick([])).pack(side='right'); ttk.Button(r0, text='모두 고르기', command=lambda: pick(cards)).pack(side='right', padx=px(6))
+    v = tk.StringVar(); e = ttk.Entry(foot, textvariable=v, font=(F, 13)); e.pack(fill='x', ipady=3, pady=(px(6), 0))
+    pv = label(foot, '', 10, BLUE); pv.pack(fill='x', pady=(px(3), px(4))); cf = tk.Frame(foot, bg=BG); cf.pack(fill='x')
+    b = tk.Frame(foot, bg=BG); b.pack(fill='x', pady=(px(10), 0))
+    go = ttk.Button(b, text='', style='Big.TButton', command=lambda: ok()); go.pack(side='right')
+    bl = ttk.Button(b, text='이 날은 나중에', command=lambda: later()); bl.pack(side='right', padx=px(8))
+    bn = ttk.Button(b, text='고른 것은 활동 사진 아님', command=lambda: no()); bn.pack(side='left')
+    today = lambda: [r for r in st['items'] if r['key'][:8] == st['day']]
+    picked = lambda: [r for r in today() if on.get(r['key'])]
+    def prev(*_):
+        n = core.clean(ime.text(e) if ime.composing(e) else v.get()); d = st['day']
+        pv.config(text='만들 폴더: ' + core.folder(d, n) if n else '이름을 넣으면 폴더 이름이 여기에 보입니다.')
+    def paint(k):
+        c = cards[k]; y = on.get(k); bg = SEL if y else '#ffffff'
+        c.box.config(bg=bg, highlightbackground=SELB if y else LINE, highlightcolor=SELB if y else LINE)
+        for x in c.parts: x.config(bg=bg)
+        c.mark.config(text='✔' if y else '', bg=SELB if y else '#ffffff')
+    def chosen():
+        """고른 것이 바뀐 뒤: 버튼 글, 후보, 미리 채울 이름"""
+        P = picked(); n = len(P); cnt.config(text='%d묶음을 골랐습니다. 활동 이름을 적어 주세요.' % n if n else '이름을 붙일 카드를 골라 주세요.')
+        go.config(text='고른 %d묶음 정리' % n, state='normal' if n and not st['busy'] else 'disabled'); bn.config(state='normal' if n and not st['busy'] else 'disabled')
+        for x in cf.winfo_children(): x.destroy()
+        x0 = 0
+        for s, why in core.names_for(P)[:6]:
+            q = ttk.Button(cf, text=s, command=lambda s=s: (ime.commit(e), v.set(s), e.icursor('end'), e.focus_set())); x0 += q.winfo_reqwidth() + px(6)
+            if x0 > px(920): q.destroy(); break
+            q.pack(side='left', padx=(0, px(6)))
+        g = core.name_guess(P)
+        if v.get() == st['auto'] and not ime.composing(e): st['auto'] = g; v.set(g); e.icursor('end')      # 직접 적은 이름은 바꾸지 않음
+        prev()
+    def pick(keys):
+        keys = set(keys)
+        for k in cards: on[k] = k in keys; paint(k)
+        chosen()
+    def flip(k):
+        if st['busy']: return
+        on[k] = not on.get(k); paint(k); chosen()
+    def place():
+        n = max(1, cv.winfo_width() // px(300))
+        for i in range(8): grid.columnconfigure(i, weight=1 if i < n else 0, uniform='c' if i < n else '')
+        for i, c in enumerate(cards.values()): c.box.grid(row=i // n, column=i % n, sticky='nsew', padx=px(5), pady=px(5))
+    def card(r):
+        k = r['key']; c = tk.Frame(grid, bg=BG, highlightthickness=2, highlightbackground=LINE, cursor='hand2'); o = type('Card', (), {})(); o.box = c; o.parts = []
+        def part(x): o.parts.append(x); x.bind('<Button-1>', lambda _: flip(k)); return x
+        c.bind('<Button-1>', lambda _: flip(k))
+        h = part(tk.Frame(c, bg=BG)); h.pack(fill='x', padx=px(8), pady=(px(7), px(4)))
+        o.mark = tk.Label(h, text='', width=2, font=(F, 9, 'bold'), fg='#ffffff', bg='#ffffff', relief='solid', bd=1); o.mark.pack(side='left'); o.mark.bind('<Button-1>', lambda _: flip(k))
+        part(label(h, '%s  %s  %s' % ('%02d:%02d' % divmod(r['t'], 60) if r.get('t') is not None else '시각 모름', core.person(r['who']), core.amount(r['files'])), 10, b=True)).pack(side='left', padx=px(7))
+        g = part(tk.Frame(c, bg=BG)); g.pack(fill='x', padx=px(8)); o.pics = []
+        for f in r['files'][:3]:
+            if core.is_video(f): ttk.Button(g, text='▶ 동영상\n%.0f MB' % (os.path.getsize(f) / 1048576 if os.path.exists(f) else 0), command=lambda f=f: os.startfile(f)).pack(side='left', padx=(0, px(4)), ipady=px(12)); continue
+            s = part(tk.Frame(g, bg=BG, width=px(82), height=px(66))); s.pack_propagate(False); s.pack(side='left', padx=(0, px(4))); q = part(tk.Label(s, bg=BG)); q.pack(expand=True); q.bind('<Double-Button-1>', lambda _, f=f: os.startfile(f)); o.pics.append((q, f))
+        if len(r['files']) > 3: part(label(g, '+%d' % (len(r['files']) - 3), 10, SUB)).pack(side='left')
+        part(label(c, (re.sub(r'\s+', ' ', r['cap'])[:70] or '설명 없음'), 9, SUB, wraplength=px(270))).pack(fill='x', padx=px(8), pady=(px(4), px(8)))
+        return o
+    def load(n, todo):
+        """사진은 화면이 멈추지 않게 한 장씩 불러옴"""
+        if n != st['draw'] or not todo or not t.winfo_exists(): return
+        q, f = todo.pop(0)
+        try:
+            if f not in pics:
+                im = Image.new('RGB', (400, 300), '#cccccc') if blank else Image.open(f); im.draft('RGB', (px(164), px(132))); im = ImageOps.exif_transpose(im).convert('RGB'); im.thumbnail((px(82), px(66))); pics[f] = ImageTk.PhotoImage(im)
+            q.config(image=pics[f])
+        except Exception: q.config(text='열 수 없음', font=(F, 8), fg=SUB)
+        t.after(1, lambda: load(n, todo))
     def show():
-        for c in body.winfo_children(): c.destroy()
-        if pos[0] >= len(Q): t.destroy(); return
-        r = Q[pos[0]]; k = r['key']; t.imgs = []
-        b = tk.Frame(body, bg=BG); b.pack(fill='x', side='bottom', pady=(10, 0))
-        label(body, '%d / %d   %d월 %d일 %s   %s   %s' % (pos[0] + 1, len(Q), int(k[4:6]), int(k[6:8]), '%02d:%02d' % divmod(r['t'], 60) if r.get('t') is not None else '시각 모름', core.person(r['who']), core.amount(r['files'])), 14, b=True).pack(fill='x')
-        label(body, '채팅방: %s\n올라온 설명: %s' % (r['room'], r['cap'][:160] or '없음'), 10, SUB, wraplength=int(820 * K)).pack(fill='x', pady=(6, 10))
-        g = tk.Frame(body, bg=BG); g.pack(fill='x')
-        for i, f in enumerate(r['files'][:8]):
-            if core.is_video(f):
-                ttk.Button(g, text='▶ 동영상 보기\n%.0f MB' % (os.path.getsize(f) / 1048576), command=lambda f=f: os.startfile(f)).grid(row=i // 4, column=i % 4, padx=4, pady=4, ipadx=int(20 * K), ipady=int(24 * K)); continue
-            try:
-                im = Image.new('RGB', (400, 300), '#cccccc') if blank else Image.open(f)
-                im.draft('RGB', (int(400 * K), int(400 * K))); im = ImageOps.exif_transpose(im).convert('RGB'); im.thumbnail((int(195 * K), int(125 * K)))
-                ph = ImageTk.PhotoImage(im); t.imgs.append(ph); tk.Label(g, image=ph, bg=BG).grid(row=i // 4, column=i % 4, padx=4, pady=4)
-            except Exception: label(g, '(열 수 없음)', 9, SUB).grid(row=i // 4, column=i % 4, padx=4, pady=4)
-        if len(r['files']) > 8: label(body, '외 %d장' % (len(r['files']) - 8), 9, SUB).pack(fill='x')
-        g0 = core.guess(r); v = tk.StringVar(value=g0)
-        label(body, '활동 이름' + ('  (추정한 이름입니다. 맞는지 확인해 주세요)' if g0 else ''), 11, b=True).pack(fill='x', pady=(12, 4))
-        e = ttk.Entry(body, textvariable=v, font=(F, 13)); e.pack(fill='x', ipady=3)
-        pv = label(body, '', 10, BLUE); pv.pack(fill='x', pady=(4, 6))
-        def prev(*_): n = core.clean(ime.text(e)); pv.config(text='만들 폴더: ' + core.folder(k, n) if n else '이름을 넣으면 폴더 이름이 여기에 보입니다.')
-        v.trace_add('write', prev); prev(); ime.watch(e, prev)      # 조합 중인 글자도 폴더 이름에 바로 보이게
-        if r['cands']:
-            label(body, '비슷한 시간대에 올라온 글에서 찾은 후보', 10, SUB).pack(fill='x', pady=(4, 2)); cf = tk.Frame(body, bg=BG); cf.pack(fill='x')
-            for i, c in enumerate(r['cands'][:4]):
-                ttk.Button(cf, text=c[0], command=lambda c=c: (ime.commit(e), v.set(c[0]), e.icursor('end'))).grid(row=i, column=0, pady=2, sticky='w'); label(cf, c[1], 9, SUB).grid(row=i, column=1, padx=10, sticky='w')
-        def ok():
-            ime.commit(e)          # 마지막 글자를 조합하던 중에 눌러도 빠지지 않게
-            if not core.clean(v.get()): messagebox.showwarning(NAME, '활동 이름을 넣어 주세요.', parent=t); return
-            t.config(cursor='watch'); t.update()
-            try: core.decide(k, v.get())
-            except Exception as x: messagebox.showerror('정리하지 못했습니다', str(x), parent=t); return
-            finally: t.config(cursor='')
-            step()
-        ttk.Button(b, text='이 이름으로 정리', style='Big.TButton', command=ok).pack(side='right')
-        ttk.Button(b, text='나중에', command=lambda: (ime.commit(e), step())).pack(side='right', padx=8)
-        ttk.Button(b, text='활동 사진 아님', command=lambda: (ime.commit(e), core.skip(k), step())).pack(side='left')
-        e.bind('<Return>', lambda _: ok()); e.focus_set(); e.icursor('end')
+        """아직 이름이 필요한 가장 이른 날을 보여 줌"""
+        days = sorted({r['key'][:8] for r in st['items']} - st['later'])
+        if not days: t.destroy(); return
+        d = days[0]; st.update(day=d, auto='', draw=st['draw'] + 1); v.set('')
+        for x in grid.winfo_children(): x.destroy()
+        cards.clear(); on.clear(); G = core.similar(today())
+        for g in G:
+            for r in g: cards[r['key']] = card(r)
+        hd.config(text='%d월 %d일   이름이 필요한 사진 %d묶음' % (int(d[4:6]), int(d[6:8]), len(cards))); left.config(text='이 날을 마치면 %d일 남습니다' % (len(days) - 1) if len(days) > 1 else '마지막 날입니다')
+        place(); cv.yview_moveto(0); pick([r['key'] for r in G[0]]); e.focus_set()
+        load(st['draw'], [x for c in cards.values() for x in c.pics])
+    def work(job, text):
+        """뒤에서 정리하고, 끝나면 남은 것을 다시 보여 줌"""
+        st['busy'] = True; chosen(); bl.config(state='disabled'); e.config(state='disabled'); cnt.config(text=text)
+        def done(res, err):
+            if not t.winfo_exists(): return
+            st['busy'] = False; bl.config(state='normal'); e.config(state='normal')
+            if res is not None: st['items'] = res
+            if err: messagebox.showerror('정리하지 못했습니다', str(err), parent=t)
+            show()
+        def run(send):
+            bad = None
+            try: job(send)
+            except Exception as x: core.log('오류: %s' % x); bad = x
+            return core.waiting(True), bad
+        background(t, run, lambda r, err: done(r[0] if r else None, err or (r and r[1])), lambda i: cnt.config(text='%s (%d번째)' % (text, i + 1)))
+    def ok():
+        if st['busy']: return
+        ime.commit(e); P = [r['key'] for r in picked()]; n = v.get()
+        if not P: messagebox.showwarning(NAME, '이름을 붙일 카드를 골라 주세요.', parent=t); return
+        if not core.clean(n): messagebox.showwarning(NAME, '활동 이름을 넣어 주세요.', parent=t); return
+        work(lambda send: core.decide_many(P, n, send), '%d묶음을 정리하는 중입니다' % len(P))
+    def no():
+        P = [r['key'] for r in picked()]
+        if st['busy'] or not P: return
+        if len(P) > 1 and not messagebox.askyesno(NAME, '고른 %d묶음을 정리하지 않고 목록에서 뺄까요?' % len(P), parent=t): return
+        ime.commit(e); work(lambda send: core.skip_many(P), '목록에서 빼는 중입니다')
+    def later():
+        if not st['busy']: ime.commit(e); st['later'].add(st['day']); show()
+    def shut():
+        if st['busy']: messagebox.showinfo(NAME, '정리하는 중입니다. 끝난 뒤 닫아 주세요.', parent=t)
+        else: t.destroy()
+    t.protocol('WM_DELETE_WINDOW', shut); v.trace_add('write', prev); ime.watch(e, prev); e.bind('<Return>', lambda _: ok()); t.ui = dict(ok=ok, entry=e, var=v, on=on, flip=flip, st=st)
     show(); popup(t); w.wait_window(t)
 
 # ---------------------------------------------------------------- 설정

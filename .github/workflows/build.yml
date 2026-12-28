@@ -55,7 +55,7 @@ jobs:
           pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake tests/fake_room.py
           python tests/test_save.py fake/KakaoTalkUI/KakaoTalkUI.exe
   ime:
-    name: 한글 입력 시험
+    name: 이름 정하기·한글 입력 시험
     runs-on: windows-latest
     timeout-minutes: 20
     continue-on-error: ${{ github.ref != 'refs/heads/main' }}
@@ -65,6 +65,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: python -m pip install --quiet pillow
+      - name: 이름 정하기 창 시험
+        run: python tests/test_names.py
       - name: 한국어 입력기 넣기
         shell: pwsh
         run: |
@@ -73,7 +75,7 @@ jobs:
       - run: python tests/test_ime.py
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: ime, path: ime_*.png, retention-days: 3 }
+        with: { name: ime, path: '*_*.png', retention-days: 3 }
   release:
     needs: [build, fake]
     if: github.ref == 'refs/heads/main'

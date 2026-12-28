@@ -216,6 +216,7 @@ def themes(names):
     c = sorted((x for x, v in g.items() if len(v) > 1 and len(x) >= 5 and re.search(ACT, x)), key=len, reverse=True)
     return [x for i, x in enumerate(c) if not any(x in y for y in c[:i])]
 
+MINE = '앞에서 정한 이름'
 def cands(r, ALL, N):
     """후보 [이름, 근거]. 가능성이 높은 순서"""
     out = []; day = r['key'][:8]; t = r['t'] if r.get('t') is not None else 720; d0 = dt.datetime.strptime(day, '%Y%m%d')
@@ -229,6 +230,8 @@ def cands(r, ALL, N):
     for th in themes(around):
         hit = next((x for x in same if th in x[3]), None)
         if hit: add(th, '%s 글, 며칠 사이 공통 주제' % say(hit))
+    for x in same:                                        # 같은 날 직접 정한 이름은 맨 앞에
+        if x[4] and x[3] not in [o[0] for o in out]: out.append([x[3], MINE])
     for x in same: add(x[3], '%s 글 (%d분 차이)' % (say(x), abs(x[1] - t)) if r.get('t') is not None else '%s 글 (같은 날)' % say(x))
     for M in ALL.values():
         for x in M:
@@ -241,6 +244,8 @@ def guess(r):
     분실물·감사 인사가 붙은 사진은 비워 두고 후보만 보여 줌"""
     c = r['cands']
     if not c or NOT_ACT.search(r['cap']): return ''
+    for s, why in c:                       # 앞에서 정한 이름이 이 설명에도 나오면 그 이름
+        if why == MINE and words(s) and words(s) <= words(r['cap']) | set(re.findall(r'[가-힣A-Za-z]{2,}', r['cap'])): return s
     if c[0][1] == '올린 분의 설명' or c[0][1].endswith('공통 주제'): return c[0][0]
     return c[0][0] if len(c) == 1 and '차이' in c[0][1] else ''
 
@@ -319,15 +324,67 @@ def waiting(all=False):
     S, R = load(), analyse(); today = dt.date.today().strftime('%Y%m%d')
     return [r for k, r in R.items() if S.get(k, {}).get('status') not in DONE and not r['auto'] and (all or r['cap'] or k[:8] < today)]
 
-def decide(key, name):
+def headof(r):
+    m = CLASS_RX.match(r['cap'].split('\n')[0]) if r['cap'] else None
+    return '%s-%s_%s' % (m[1], m[2], (m[3] + '교시_') if m[3] else '') if m else ''
+def decide(key, name): return decide_many([key], name)
+def decide_many(keys, name, on=lambda n: None):
+    """여러 묶음을 한 이름으로 정리. 한 묶음에서 막혀도 나머지는 정리하고, 막힌 것이 있으면 끝에 알림"""
     with Lock():
-        S, R = load(), analyse(); r = R[key]; m = CLASS_RX.match(r['cap'].split('\n')[0]) if r['cap'] else None
-        name = clean(name)
+        S, R = load(), analyse(); name = clean(name); bad = []
         if not name: raise RuntimeError('이름이 비어 있음')
-        finish(S, r, name, '%s-%s_%s' % (m[1], m[2], (m[3] + '교시_') if m[3] else '') if m else '', '직접 정함')
-def skip(key):
+        for i, key in enumerate(sorted(keys)):
+            on(i)
+            try: finish(S, R[key], name, headof(R[key]), '직접 정함')
+            except Exception as x: log('오류: %s 정리하지 못함: %s' % (key, x)); bad.append(str(x))
+        if bad: raise RuntimeError('%d묶음을 정리하지 못했습니다.\n%s' % (len(bad), bad[0]))
+def skip(key): return skip_many([key])
+def skip_many(keys):
     with Lock():
-        S = load(); S[key] = dict(status='올리지 않음', when=dt.datetime.now().isoformat('T', 'seconds')); save(S); log('올리지 않음: ' + key)
+        S = load()
+        for key in keys: S[key] = dict(status='올리지 않음', when=dt.datetime.now().isoformat('T', 'seconds')); log('올리지 않음: ' + key)
+        save(S)
+
+PLAIN = set('사진 동영상 영상 활동 수업 오늘 우리 학생 학생들 아이들 선생님 선생님들 모습 진행 시간 입니다 합니다 했습니다 너무 정말 함께 열심히 모두 감사합니다'.split())
+def words(cap):
+    """설명에서 활동을 알아볼 만한 낱말. 반·교시와 흔한 말은 뺌"""
+    out = set()
+    for x in re.findall(r'[가-힣A-Za-z]{2,}', re.sub(r'\d+\s*(?:학년|반|교시|명|장|개)', ' ', tail(cap))):
+        x = re.sub(r'(?:입니다|했습니다|합니다|에서|으로|이에요|예요|까지|부터|을|를|은|는|의|에)$', '', x)
+        if len(x) >= 2 and x not in PLAIN: out.add(x)
+    return out
+def alike(a, b):
+    """같은 활동으로 보이는지. 미리 골라 두는 데만 쓰고, 정리는 사용자가 확인한 뒤에 함"""
+    if a['key'][:8] != b['key'][:8]: return False
+    ga, gb = guess(a), guess(b); near = abs(a['t'] - b['t']) if None not in (a.get('t'), b.get('t')) else 999
+    if NOT_ACT.search(a['cap']) or NOT_ACT.search(b['cap']): return False
+    if a['cap'] and b['cap']:
+        wa, wb = words(a['cap']), words(b['cap'])
+        if wa and wb: return len(wa & wb) / min(len(wa), len(wb)) >= 0.5 or bool(ga and ga == gb and near <= 60)
+        return near <= 20
+    if a['who'] and a['who'] == b['who'] and near <= 30: return True
+    if ga and ga == gb: return near <= 120
+    return not a['cap'] and not b['cap'] and near <= 15
+def similar(rs):
+    """한 화면에 있는 묶음을 비슷한 것끼리 나눔. 많은 것부터"""
+    left, out = list(rs), []
+    while left:
+        g = [left.pop(0)]; more = True
+        while more:
+            add = [r for r in left if any(alike(q, r) for q in g)]; more = bool(add); g += add; left = [r for r in left if r not in add]
+        out.append(sorted(g, key=lambda r: r['key']))
+    return sorted(out, key=lambda g: (-len(g), g[0]['key']))
+def names_for(rs):
+    """고른 묶음들에 어울리는 이름 후보. 여러 묶음에 두루 나온 것과 앞에서 직접 정한 이름을 먼저"""
+    n = {}
+    for r in rs:
+        for i, (s, why) in enumerate(r['cands']):
+            x = n.setdefault(s, [0, why]); x[0] += 10 - i + (20 if why == MINE else 0)
+            if why == MINE: x[1] = why
+    return [(s, x[1]) for s, x in sorted(n.items(), key=lambda z: -z[1][0])]
+def name_guess(rs):
+    g = [x for x in map(guess, rs) if x]
+    return max(sorted(set(g)), key=g.count) if g else ''
 
 
 def import_old():
