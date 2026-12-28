@@ -4,9 +4,9 @@
 import sys, os, re, subprocess, threading, queue, datetime as dt, glob, traceback
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-import core, update
+import core, update, ime
 
-NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.2.0'
+NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.2.1'
 F = '맑은 고딕' if os.name == 'nt' else 'Noto Sans CJK KR'
 BG, INK, SUB, LINE, BLUE, RED = '#ffffff', '#1f2328', '#5f6771', '#d9dde2', '#1a5fb4', '#b3261e'
 DAYS = '월화수목금토일'
@@ -177,13 +177,14 @@ def name_window(w, items=None, blank=False):
         label(body, '활동 이름' + ('  (추정한 이름입니다. 맞는지 확인해 주세요)' if g0 else ''), 11, b=True).pack(fill='x', pady=(12, 4))
         e = ttk.Entry(body, textvariable=v, font=(F, 13)); e.pack(fill='x', ipady=3)
         pv = label(body, '', 10, BLUE); pv.pack(fill='x', pady=(4, 6))
-        def prev(*_): pv.config(text='만들 폴더: ' + core.folder(k, core.clean(v.get())) if core.clean(v.get()) else '이름을 넣으면 폴더 이름이 여기에 보입니다.')
-        v.trace_add('write', prev); prev()
+        def prev(*_): n = core.clean(ime.text(e)); pv.config(text='만들 폴더: ' + core.folder(k, n) if n else '이름을 넣으면 폴더 이름이 여기에 보입니다.')
+        v.trace_add('write', prev); prev(); ime.watch(e, prev)      # 조합 중인 글자도 폴더 이름에 바로 보이게
         if r['cands']:
             label(body, '비슷한 시간대에 올라온 글에서 찾은 후보', 10, SUB).pack(fill='x', pady=(4, 2)); cf = tk.Frame(body, bg=BG); cf.pack(fill='x')
             for i, c in enumerate(r['cands'][:4]):
-                ttk.Button(cf, text=c[0], command=lambda c=c: v.set(c[0])).grid(row=i, column=0, pady=2, sticky='w'); label(cf, c[1], 9, SUB).grid(row=i, column=1, padx=10, sticky='w')
+                ttk.Button(cf, text=c[0], command=lambda c=c: (ime.commit(e), v.set(c[0]), e.icursor('end'))).grid(row=i, column=0, pady=2, sticky='w'); label(cf, c[1], 9, SUB).grid(row=i, column=1, padx=10, sticky='w')
         def ok():
+            ime.commit(e)          # 마지막 글자를 조합하던 중에 눌러도 빠지지 않게
             if not core.clean(v.get()): messagebox.showwarning(NAME, '활동 이름을 넣어 주세요.', parent=t); return
             t.config(cursor='watch'); t.update()
             try: core.decide(k, v.get())
@@ -191,8 +192,8 @@ def name_window(w, items=None, blank=False):
             finally: t.config(cursor='')
             step()
         ttk.Button(b, text='이 이름으로 정리', style='Big.TButton', command=ok).pack(side='right')
-        ttk.Button(b, text='나중에', command=step).pack(side='right', padx=8)
-        ttk.Button(b, text='활동 사진 아님', command=lambda: (core.skip(k), step())).pack(side='left')
+        ttk.Button(b, text='나중에', command=lambda: (ime.commit(e), step())).pack(side='right', padx=8)
+        ttk.Button(b, text='활동 사진 아님', command=lambda: (ime.commit(e), core.skip(k), step())).pack(side='left')
         e.bind('<Return>', lambda _: ok()); e.focus_set(); e.icursor('end')
     show(); popup(t); w.wait_window(t)
 
@@ -212,11 +213,11 @@ def settings_window(w, first=False):
         n = n.strip()
         if '|' in n: messagebox.showwarning(NAME, '이름에 | 가 들어간 방은 쓸 수 없습니다.', parent=t); return
         if n and n not in lb.get(0, 'end'): lb.insert('end', n)
-    nf = tk.Frame(m, bg=BG); nf.pack(fill='x', pady=(6, 0)); nv = tk.StringVar(); ne = ttk.Entry(nf, textvariable=nv, font=(F, 11)); ne.pack(side='left', fill='x', expand=True)
-    addn = lambda *_: (add(nv.get()), nv.set('')); ttk.Button(nf, text='직접 추가', command=addn).pack(side='left', padx=(10, 0)); ne.bind('<Return>', addn)
+    nf = tk.Frame(m, bg=BG); nf.pack(fill='x', pady=(6, 0)); nv = tk.StringVar(); ne = ttk.Entry(nf, textvariable=nv, font=(F, 11)); ne.pack(side='left', fill='x', expand=True); ime.watch(ne)
+    addn = lambda *_: (ime.commit(ne), add(nv.get()), nv.set('')); ttk.Button(nf, text='직접 추가', command=addn).pack(side='left', padx=(10, 0)); ne.bind('<Return>', addn)
     ttk.Button(bf, text='카톡에서 고르기', command=lambda: pick_rooms(t, add)).pack(fill='x'); ttk.Button(bf, text='빼기', command=lambda: [lb.delete(i) for i in reversed(lb.curselection())]).pack(fill='x', pady=(6, 0))
     def path(title, hint, key):
-        head(title, hint); f = tk.Frame(m, bg=BG); f.pack(fill='x'); v = tk.StringVar(value=c[key]); ttk.Entry(f, textvariable=v, font=(F, 10)).pack(side='left', fill='x', expand=True)
+        head(title, hint); f = tk.Frame(m, bg=BG); f.pack(fill='x'); v = tk.StringVar(value=c[key]); pe = ttk.Entry(f, textvariable=v, font=(F, 10)); pe.pack(side='left', fill='x', expand=True); ime.watch(pe)
         def go():
             d = filedialog.askdirectory(parent=t, title=title[3:], initialdir=v.get() if os.path.isdir(v.get()) else None)
             if d: v.set(os.path.normpath(d))
@@ -233,6 +234,7 @@ def settings_window(w, first=False):
     label(m, '실행하면 채팅방이 잠깐 열려 안 읽은 메시지가 읽음으로 바뀝니다. 메시지를 보내거나 지우지는 않습니다.', 9, SUB, wraplength=int(640 * K)).pack(fill='x', pady=(12, 0))
     def ok():
         n = dict(c, rooms=list(lb.get(0, 'end')), target=tv.get().strip(), keep=kv.get().strip(), auto=av.get(), video=vv.get(), days=[i for i in range(7) if dv[i].get()])
+        ime.commit(ne)
         if nv.get().strip(): add(nv.get()); n['rooms'] = list(lb.get(0, 'end'))
         e = check(n, hv.get(), mv.get())
         if e: messagebox.showwarning(NAME, e, parent=t); return
