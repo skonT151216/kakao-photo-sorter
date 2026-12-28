@@ -6,6 +6,7 @@ permissions: { contents: write }
 jobs:
   build:
     runs-on: windows-latest
+    continue-on-error: ${{ github.ref != 'refs/heads/main' }}   # 시험 가지의 실패는 메일로 알리지 않음
     timeout-minutes: 30
     env: { PYTHONUTF8: '1' }
     steps:
@@ -34,6 +35,7 @@ jobs:
   fake:
     name: 가짜 카카오톡 시험
     runs-on: windows-latest
+    continue-on-error: ${{ github.ref != 'refs/heads/main' }}   # 시험 가지의 실패는 메일로 알리지 않음
     timeout-minutes: 30
     env: { PYTHONUTF8: '1' }
     strategy: { fail-fast: false, matrix: { kind: [open, save] } }

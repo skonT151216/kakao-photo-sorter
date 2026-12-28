@@ -157,6 +157,12 @@ def analyse_room(rd):
             x = M[j]
             if x['d'] != p['d'] or x['t'] - p['t'] > 15: break
             if x['who'] == p['who'] and not x['n']: r['cap'], r['j'] = x['x'], j; claimed.add(j); break
+    for i, p in enumerate(M):                             # 받지 못한 사진·동영상에 붙은 설명을 다른 사진의 설명으로 쓰지 않음
+        if not p['n'] or i in used: continue
+        for j in range(i + 1, len(M)):
+            x = M[j]
+            if x['d'] != p['d'] or x['t'] - p['t'] > 15: break
+            if x['who'] == p['who'] and not x['n']: claimed.add(j); break
     for r in R.values():                                  # 2) 바로 앞(5분 안)의 글 가운데 다른 사진이 쓰지 않은 것
         if r['i'] is None or r['cap']: continue
         p = M[r['i']]

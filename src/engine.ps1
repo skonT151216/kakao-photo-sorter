@@ -460,6 +460,8 @@ function SavePhotos([datetime]$from, [bool]$video) {
   try { [void](WaitFor { (ScanDrawer $dw).sig } 15 '서랍 사진 목록') } catch { if ($_.Exception.Message -notmatch '^기다렸지만') { throw }; Log '서랍에 사진이나 동영상이 보이지 않음'; CloseDrawer; return }
   $h = [IntPtr]$dw.Current.NativeWindowHandle; $b = $dw.Current.BoundingRectangle
   $wx = [int]($b.X + $b.Width * 0.7); $wy = [int]($b.Y + $b.Height * 0.65); $dk = [KU]::K($h)
+  # 전에 내려 둔 자리에서 열릴 수 있어 맨 위로 올림
+  $last = ''; for ($k = 0; $k -lt 60; $k++) { [KU]::Wheel($h, $wx, $wy, 1200); Start-Sleep -Milliseconds 250; $now = (ScanDrawer $dw).sig; if ($now -eq $last) { break }; $last = $now }
   $tried = @{}; $waited = $false; $same = 0; $prev = ''; $tries = 0; $stuck = 0
   # 이름에 시각이 없는 항목은 날짜·이름이 같은 것끼리 전에 받은 개수로 따지고, 이번에 받은 것은 목록에서의 자리로 기억함
   $before = @{}; foreach ($g in $State.done.Values) { if ($g.item) { $before[$g.item] = 1 + $before[$g.item] } }

@@ -77,6 +77,13 @@ assert os.listdir(T+'/12.23 막히는 과학 수업')==[] and len(os.listdir(T+'
 core.run(); assert not core.PROBLEMS and os.listdir(T+'/12.23 막히는 과학 수업')==['2-1_5교시_막히는 과학 수업_01.jpg']
 # 설명 없는 오늘 사진: 예약 실행은 하루 기다리고, 버튼으로는 바로 정할 수 있음
 k0=dt.date.today().strftime('%Y%m%d')+'_090000111'; ph(A,k0,1); assert k0 not in [r['key'] for r in core.waiting()] and k0 in [r['key'] for r in core.waiting(True)]
+# 받지 못한 동영상의 설명이 같은 사람의 다른 사진에 붙지 않아야 함
+C='시험방 셋'; ph(C,'20261223_090500111',1); chat(C,'''--------------- 2026년 12월 23일 수요일 ---------------
+[교사가] [오전 9:05] 사진
+[교사가] [오후 3:00] 동영상
+[교사가] [오후 3:01] 1-2(5교시) 합창 연습 수업 동영상입니다
+[교사가] [오후 3:03] 사진 2장
+'''); ph(C,'20261223_150300111',2); r_=core.analyse_room(K+'/'+C); assert [x['cap'] for x in r_.values()]==['',''], r_
 # 예약 판단
 D=dt.datetime; core.CONF.update(time='11:00',days=[0,1,2,3,4])
 st=core.state(); st['rooms']={A:'2026-12-24T11:00:30',B:'2026-12-23T11:01:00','_분류':'2026-12-24T11:01:00'}; f=open(core.STATE,'w',encoding='utf-8'); json.dump(st,f); f.close()
