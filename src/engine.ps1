@@ -393,7 +393,7 @@ function ScanDrawer($dw) {
 }
 
 # 저장이 끝날 때까지 기다림. 받은 파일 폴더에 아무 변화가 없는 채로 오래 있으면 그만둠
-$IdlePhoto = if ($env:KPS_IDLE) { [int]$env:KPS_IDLE } else { 120 }; $IdleVideo = if ($env:KPS_IDLE) { [int]$env:KPS_IDLE } else { 300 }
+$IdlePhoto = if ($env:KPS_IDLE) { [int]$env:KPS_IDLE } else { 120 }; $IdleVideo = if ($env:KPS_IDLE) { [int]$env:KPS_IDLE } else { 180 }
 function WaitSaved($dw, $video) {
   $idle = if ($video) { $IdleVideo } else { $IdlePhoto }; $start = $last = Get-Date; $mark = ''; $told = @{}
   while ($true) {
@@ -537,7 +537,7 @@ function SavePhotos([datetime]$from, [bool]$video) {
     $moved = $s; [KU]::Wheel($h, $wx, $wy, -240); Start-Sleep -Milliseconds 700
   }
   $kind = "|$(if ($video) { 'v' } else { 'p' })|"
-  foreach ($id in @($fail0.Keys)) { if ($id.StartsWith("$RoomSafe|") -and $id.Contains($kind) -and -not $failNow[$id]) { $State.fail.Remove($id); SaveState } }
+  foreach ($id in @($fail0.Keys)) { if ($id.StartsWith("$RoomSafe|") -and $id.Contains($kind) -and -not $failNow[$id] -and $fail0[$id] -lt 3) { $State.fail.Remove($id); SaveState } }
   CloseDrawer
 }
 function CloseDrawer { try { $dx = Win '채팅방 서랍'; if ($dx) { Press (Find $dx $CT::Button '^닫기$' | Where-Object { $_.Current.ClassName -match '^ControlButton' } | Select-Object -First 1); Start-Sleep -Milliseconds 700 } } catch { } }
@@ -604,7 +604,7 @@ foreach ($n in $RoomList) {
     ExportChat | Where-Object { $_ -match '^\d{4}-' }
     # 사진을 먼저 받아 보관까지 끝낸 뒤 동영상을 받음
     try { SavePhotos $from $false | Where-Object { $_ -match '^\d{4}-' } } finally { KeepFiles }
-    if ($SawVideo -and -not $NoVideo) { try { SavePhotos $from $true | Where-Object { $_ -match '^\d{4}-' } } catch { [void]$Warn.Add("사진 저장 실패: 동영상을 받지 못함 $($_.Exception.Message)") } finally { KeepFiles } }
+    if ($SawVideo -and -not $NoVideo) { Log '사진은 끝. 이어서 동영상을 확인함'; try { SavePhotos $from $true | Where-Object { $_ -match '^\d{4}-' } } catch { [void]$Warn.Add("사진 저장 실패: 동영상을 받지 못함 $($_.Exception.Message)") } finally { KeepFiles } }
     foreach ($w in $Warn) { Log "주의: $w" }
     if ($Warn | Where-Object { $_ -match '^사진 저장 실패' }) { $code = 2 } else { $State.rooms[$n] = (Get-Date).ToString('s'); SaveState }
   } catch { Log "오류 [$n]: $($_.Exception.Message) [줄 $($_.InvocationInfo.ScriptLineNumber)]"; $code = 1 }

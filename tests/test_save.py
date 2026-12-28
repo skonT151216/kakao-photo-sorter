@@ -43,7 +43,7 @@ def go(items, label, fails=False):
     assert bool(r) == fails, r; return r, [int(x.split()[1]) for x in log.splitlines() if x.startswith('saved ')]
 def tree(): return {d: sorted(os.listdir(os.path.join(T, d))) for d in sorted(os.listdir(T))}
 import glob; core.LOGF = lambda: sorted(glob.glob(os.path.join(core.HOME, 'log_*.txt')))[-1]
-r, n = go(items, '첫 실행'); print(json.dumps(tree(), ensure_ascii=False, indent=1)); assert n == list(range(7)), n
+r, n = go(items, '첫 실행'); print(json.dumps(tree(), ensure_ascii=False, indent=1)); assert n == [1, 2, 3, 6, 0, 4, 5], n      # 사진 먼저, 그다음 동영상
 assert tree() == {'12.22 도시 탐구 수업': ['3-5_도시 탐구 수업_01.jpg', '3-5_도시 탐구 수업_02.jpg'], '12.23 우리 동네 이야기 수업': ['1-6_2교시_우리 동네 이야기 수업_%02d.jpg' % i for i in range(1, 5)], '12.23 합창 연습 수업': ['1-2_5교시_합창 연습 수업_01.mp4']}
 W = core.waiting(); print([(x['key'], core.amount(x['files']), x['t'], x['cap']) for x in W]); assert sum(core.is_video(x['files'][0]) for x in W) == 2      # 시각을 모르는 동영상 둘은 짝을 단정하지 않고 물음
 # 카카오톡을 껐다 켜서 이름이 사라진 사진(2, 3)은 다시 받아도 되지만 정리 결과는 그대로여야 함
