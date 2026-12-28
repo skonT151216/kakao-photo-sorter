@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import core, update
 
-NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.1.0'
+NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.2.0'
 F = '맑은 고딕' if os.name == 'nt' else 'Noto Sans CJK KR'
 BG, INK, SUB, LINE, BLUE, RED = '#ffffff', '#1f2328', '#5f6771', '#d9dde2', '#1a5fb4', '#b3261e'
 DAYS = '월화수목금토일'
@@ -14,29 +14,48 @@ HERE = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 # ---------------------------------------------------------------- 엔진 실행
+ENG = []          # 돌고 있는 엔진 (창을 닫을 때 함께 멈춤)
 def engine(*args, on=None):
     cmd = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', os.path.join(HERE, 'engine.ps1'), *args]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, encoding='utf-8', errors='replace', creationflags=NOWIN)
-    out = []
-    for l in p.stdout:
-        l = l.rstrip()
-        if l: out.append(l); on and on(l)
-    return p.wait(), out
+    out = []; ENG.append(p)
+    try:
+        for l in p.stdout:
+            l = l.rstrip('\r\n')
+            if l.strip(): out.append(l); on and on(l)
+        return p.wait(), out
+    finally: ENG.remove(p)
 
-def collect(rooms, since='', on=None):
+def collect(rooms, since='', on=None, ask=False):
     """저장하고 정리까지. 돌려주는 값: 문제 설명 목록 (비어 있으면 성공)"""
-    bad = []
+    bad = []; core.LAST.clear()
     say = lambda l: on and on(l)
     if rooms:
-        a = ['-Rooms', '|'.join(rooms), '-Keep', core.CONF['keep']] + (['-Since', since] if since else []) + ([] if core.CONF['video'] else ['-NoVideo'])
+        core.log('시작: 버전 %s, %s' % (VERSION, '버튼으로 실행' if ask else '예약 실행'))
+        b = core.back(rooms)
+        a = (['-Ask'] if ask else []) + (['-Back', '|'.join(b)] if any(b) else []) + ['-Rooms', '|'.join(rooms), '-Keep', core.CONF['keep']] + (['-Since', since] if since else []) + ([] if core.CONF['video'] else ['-NoVideo'])
         code, out = engine(*a, on=on)
         if code == 5: return ['이미 다른 실행이 진행 중입니다.']
         if code: bad += [re.sub(r'^\S+ \S+ ', '', l) for l in out if re.search(r'오류|주의', l)] or ['사진을 저장하지 못했습니다 (코드 %s)' % code]
     try:
-        miss = core.run(); core.mark_sorted(); say('활동별 정리 끝')
+        miss = core.run(); bad += core.PROBLEMS
+        if not core.PROBLEMS: core.mark_sorted()
+        say('활동별 정리 끝')
         if miss: bad.append('받지 못한 사진이나 동영상이 있습니다 (다음 실행 때 다시 확인): ' + ', '.join(miss))   # 다음 날 실행이 전날부터 다시 훑음
     except Exception as x: core.log('오류: %s' % x); bad.append(str(x)); say('오류: %s' % x)
     return bad
+
+def sort_only():
+    """카카오톡을 열지 않고 받아 둔 사진만 정리"""
+    core.LAST.clear()
+    try: core.run(); return list(core.PROBLEMS)
+    except Exception as x: core.log('오류: %s' % x); return [str(x)]
+def summary():
+    """이번에 정리한 결과 한 줄"""
+    try: n = len(core.waiting(True))
+    except Exception: n = 0
+    up = core.LAST.get('up', 0)
+    return ('새로 %d묶음을 정리했습니다.' % up if up else '새로 정리한 사진은 없습니다.') + (' 이름이 필요한 사진이 %d묶음 있습니다.' % n if n else '')
 
 # ---------------------------------------------------------------- 예약
 def exe(): return ('"%s"' % sys.executable, '--auto') if getattr(sys, 'frozen', False) else ('"%s"' % sys.executable, '"%s" --auto' % os.path.abspath(__file__))
@@ -132,7 +151,7 @@ def popup(t): t.deiconify(); t.wait_visibility(); t.grab_set(); t.focus_set()
 # ---------------------------------------------------------------- 사진 이름 정하기
 def name_window(w, items=None, blank=False):
     from PIL import Image, ImageOps, ImageTk
-    Q = core.waiting() if items is None else items
+    Q = core.waiting(True) if items is None else items
     if not Q: messagebox.showinfo(NAME, '이름이 필요한 사진이 없습니다.', parent=w); return
     t = modal(w); t.title('사진 이름 정하기'); K = t.K; size(t, 880, 700, K)
     body = tk.Frame(t, bg=BG); body.pack(fill='both', expand=True, padx=int(24 * K), pady=int(18 * K)); pos = [0]
@@ -328,7 +347,7 @@ def last_run():
     d = dt.datetime.fromisoformat(min(v)); return '%d월 %d일 %02d:%02d' % (d.month, d.day, d.hour, d.minute) + ('' if len(v) == len(core.CONF['rooms']) else '  (일부 방은 아직)')
 
 def main_window(w, open_names=False):
-    w.title(NAME); K = w.K; size(w, 640, 560, K); w.minsize(int(540 * K), int(480 * K))
+    w.title(NAME); K = w.K; size(w, 680, 580, K); w.minsize(int(640 * K), int(500 * K))
     m = tk.Frame(w, bg=BG); m.pack(fill='both', expand=True, padx=int(26 * K), pady=int(22 * K))
     top = tk.Frame(m, bg=BG); top.pack(fill='x'); label(top, NAME, 17, b=True).pack(side='left')
     ub = ttk.Button(top, text='업데이트 확인'); ub.pack(side='right'); vl = label(top, '버전 ' + VERSION, 9, SUB); vl.pack(side='right', padx=10); busy = []
@@ -336,14 +355,16 @@ def main_window(w, open_names=False):
     info = tk.Frame(m, bg=BG); info.pack(fill='x', pady=(14, 10)); info.columnconfigure(1, weight=1); V = {}
     for i, x in enumerate(('채팅방', '정리 폴더', '최근 저장', '다음 자동 실행')):
         label(info, x, 10, SUB).grid(row=i, column=0, sticky='nw', pady=3, padx=(0, 18)); V[x] = label(info, '', 10, wraplength=int(430 * K)); V[x].grid(row=i, column=1, sticky='w', pady=3)
-    row = tk.Frame(m, bg=BG); row.pack(fill='x', pady=(4, 8)); go = ttk.Button(row, text='지금 저장하기', style='Big.TButton'); go.pack(side='left')
+    row = tk.Frame(m, bg=BG); row.pack(fill='x', pady=(4, 8)); go = ttk.Button(row, text='지금 저장하고 정리', style='Big.TButton'); go.pack(side='left')
+    so = ttk.Button(row, text='받은 사진만 정리', style='Big.TButton'); so.pack(side='left', padx=(10, 0))
     nb = ttk.Button(row, text='사진 이름 정하기', style='Big.TButton'); nb.pack(side='left', padx=10)
+    label(m, '두 버튼 모두 아무 때나 눌러도 됩니다. "받은 사진만 정리"는 카카오톡을 열지 않습니다.', 9, SUB).pack(fill='x')
     st = label(m, '', 10, SUB, wraplength=int(560 * K)); st.pack(fill='x', pady=(2, 6))
     tx = tk.Text(m, height=8, font=(F, 9), relief='solid', bd=1, fg=SUB, bg='#fafbfc', state='disabled', wrap='word', highlightthickness=0, padx=8, pady=6)
     foot = tk.Frame(m, bg=BG); foot.pack(side='bottom', fill='x', pady=(12, 0)); tx.pack(fill='both', expand=True)
     def refresh():
         V['채팅방'].config(text='\n'.join(core.CONF['rooms']) or '설정해 주세요'); V['정리 폴더'].config(text=core.CONF['target'] or '설정해 주세요'); V['최근 저장'].config(text=last_run()); V['다음 자동 실행'].config(text=next_run())
-        try: n = len(core.waiting())
+        try: n = len(core.waiting(True))
         except Exception: n = 0
         nb.config(text='사진 이름 정하기' + (' (%d)' % n if n else ''))
     def put(l):
@@ -351,24 +372,44 @@ def main_window(w, open_names=False):
     q = queue.Queue()
     def start():
         if not core.CONF['rooms'] or not core.CONF['target']: settings_window(w, True); refresh(); return
-        busy.append(1); go.config(state='disabled'); st.config(text='저장하는 중입니다. 카카오톡 창이 잠깐 열렸다 닫힙니다.', fg=BLUE)
+        launch(SAVING, lambda: collect(core.CONF['rooms'], on=lambda l: q.put(('line', l)), ask=True))
+    SAVING = '저장하는 중입니다. 카카오톡 창이 잠깐 열렸다 닫힙니다.'
+    def start_sort():
+        if not core.CONF['rooms'] or not core.CONF['target']: settings_window(w, True); refresh(); return
+        launch('받은 사진을 정리하는 중입니다.', sort_only, names=True)
+    def launch(text, job, names=False):
+        if busy: return
+        busy.append(1); lock(True); st.config(text=text, fg=BLUE); w.after_names = names
         def work():
-            try: q.put(('end', collect(core.CONF['rooms'], on=lambda l: q.put(('line', l)))))
+            try: q.put(('end', job()))
             except Exception as x: core.log(traceback.format_exc()); q.put(('end', [str(x)]))
         threading.Thread(target=work, daemon=True).start(); poll()
+    def lock(on):
+        for x in (go, so, nb): x.config(state='disabled' if on else 'normal')
+    def help_open(room):
+        # 프로그램이 방을 못 열 때: 직접 열어 달라고 안내하고, 열리면 이어서 진행
+        if not room: st.config(text=SAVING, fg=BLUE); return
+        st.config(text="채팅방을 열지 못했습니다. 카카오톡에서 '%s' 방을 두 번 눌러 열어 주세요. 열리면 저절로 이어서 저장합니다. (2분 동안 기다립니다)" % room, fg=RED); w.bell()
     def poll():
         while not q.empty():
             k, x = q.get()
-            if k == 'line': put(x)
+            if k == 'line': help_open(x[5:]) if x.startswith('HELP\t') else put(x)
             else:
-                busy.clear(); go.config(state='normal'); refresh()
-                st.config(text='끝났습니다.' if not x else '문제가 있었습니다: ' + ' / '.join(x)[:300], fg=INK if not x else RED); return
+                busy.clear(); lock(False); refresh(); s = summary()
+                st.config(text=s if not x else '문제가 있었습니다: ' + ' / '.join(x)[:300] + '\n' + s, fg=INK if not x else RED)
+                if w.after_names and core.waiting(True): name_window(w); refresh()
+                return
         w.after(200, poll)
-    go.config(command=start); nb.config(command=lambda: (name_window(w), refresh()))
+    go.config(command=start); so.config(command=start_sort); nb.config(command=lambda: (name_window(w), refresh()))
     def opendir(p): os.startfile(p) if p and os.path.isdir(p) else messagebox.showinfo(NAME, '폴더가 아직 없습니다.', parent=w)
     for t_, f in (('정리 폴더 열기', lambda: opendir(core.CONF['target'])), ('보관 폴더 열기', lambda: opendir(core.CONF['keep'])), ('실행 기록', lambda: opendir(core.HOME))): ttk.Button(foot, text=t_, command=f).pack(side='left', padx=(0, 8))
     ttk.Button(foot, text='설정', command=lambda: (settings_window(w), refresh())).pack(side='right')
     refresh(); w.refresh = refresh
+    def close():
+        if busy and not messagebox.askyesno(NAME, '사진을 저장하는 중입니다. 멈추고 닫을까요?\n\n받던 사진은 다음에 이어서 받습니다.', parent=w): return
+        for p in list(ENG): p.kill()
+        w.destroy()
+    w.protocol('WM_DELETE_WINDOW', close)
     if not core.CONF['rooms'] or not core.CONF['target']: w.after(300, lambda: (settings_window(w, True), refresh()))
     elif not open_names: w.after(1200, lambda: check_update(w, False, found, lambda: bool(busy)))
     else: w.after(300, lambda: (name_window(w), refresh()))

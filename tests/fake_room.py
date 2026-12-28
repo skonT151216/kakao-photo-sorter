@@ -18,6 +18,8 @@ class Api(QObject):
     @Slot(int, result=int)
     def saveItem(self, i):
         it = A['items'][i]
+        if it.get('hang'): LOG.write('hang %d\n' % i); return -1
+        if it.get('nofile'): LOG.write('nofile %d\n' % i); return len(it['files'])      # 이미 받은 것이라 새 파일을 만들지 않음
         for j, f in enumerate(it['files']):
             b, e = os.path.splitext(f); p = os.path.join(RECV, f); k = 0
             while os.path.exists(p): k += 1; p = os.path.join(RECV, '%s (%d)%s' % (b, k, e))
@@ -65,7 +67,7 @@ Window { id: main; visible: true; width: 400; height: 640; x: 10; y: 30; title: 
         Item { width: 100; height: 38; Lbl { y: 16; text: parent.parent.day } }
         Grid { columns: 3; spacing: 10; Repeater { model: parent.parent.list; delegate: Loader { required property var modelData; Component.onCompleted: setSource(modelData.cls + ".qml", { it: modelData, idx: modelData.i }) } } } } } } }
     Item { visible: drawer.sel >= 0; y: 596; x: 240; width: 560; height: 44; Btn { t: "선택 취소"; onAct: drawer.sel = -1 } Lbl { x: 80; text: "1개 선택" } Btn { x: 400; t: "공유"; onAct: console.log("FORBIDDEN 공유") } Btn { x: 480; t: "저장"; onAct: tm.start() } }
-    Timer { id: tm; interval: 700; onTriggered: { var n = api.saveItem(drawer.sel); drawer.saved = drawer.saved.concat([drawer.sel]); drawer.result = "저장 완료: " + n + "개 / 실패: 0개"; res.show() } }
+    Timer { id: tm; interval: 700; onTriggered: { var n = api.saveItem(drawer.sel); drawer.saved = drawer.saved.concat([drawer.sel]); if (n < 0) return; drawer.result = "저장 완료: " + n + "개 / 실패: 0개"; res.show() } }
     Window { id: res; visible: false; width: 300; height: 200; title: "저장 결과"; ControlButton { x: 268; onAct: res.close() } Lbl { y: 60; text: drawer.result } } } }'''}
 d = tempfile.mkdtemp()
 for n, t in F.items(): open(os.path.join(d, n), 'w', encoding='utf-8').write(t)

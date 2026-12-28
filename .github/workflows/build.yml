@@ -1,6 +1,6 @@
 name: 설치 파일 만들기
 on:
-  push: { branches: [main] }
+  push: { branches: [main, 'test/**'] }
   workflow_dispatch:
 permissions: { contents: write }
 jobs:
@@ -39,6 +39,7 @@ jobs:
       - name: 업데이트 시험
         run: python tests/test_update.py dist/KakaoPhotoSorter.exe
       - name: 배포
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |

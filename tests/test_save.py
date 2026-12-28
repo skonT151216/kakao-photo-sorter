@@ -32,7 +32,7 @@ chat = '''--------------- 2026년 12월 22일 화요일 ---------------
 [교사가] [오후 3:00] 동영상
 [교사가] [오후 3:01] 1-2(5교시) 합창 연습 수업 동영상입니다
 '''
-def go(items, label):
+def go(items, label, fails=False):
     j = os.path.join(h, 'a.json'); json.dump(dict(chat=chat, items=items), open(j, 'w', encoding='utf-8'), ensure_ascii=False)
     p = subprocess.Popen([fake, j]); time.sleep(6); t = time.time()
     try: r = app.collect(['시험방 하나'], '2026-12-22')
@@ -40,7 +40,7 @@ def go(items, label):
         p.kill(); p.wait(); time.sleep(1)
     log = open(os.path.join(os.environ['TEMP'], 'fake.log'), encoding='utf-8').read()
     print('== %s %.0f초' % (label, time.time() - t), r); print(open(core.LOGF(), encoding='utf-8').read()[-3500:] if hasattr(core, 'LOGF') else ''); print(log[-1200:]); assert 'FORBIDDEN' not in log
-    assert not r, r; return r, [int(x.split()[1]) for x in log.splitlines() if x.startswith('saved ')]
+    assert bool(r) == fails, r; return r, [int(x.split()[1]) for x in log.splitlines() if x.startswith('saved ')]
 def tree(): return {d: sorted(os.listdir(os.path.join(T, d))) for d in sorted(os.listdir(T))}
 import glob; core.LOGF = lambda: sorted(glob.glob(os.path.join(core.HOME, 'log_*.txt')))[-1]
 r, n = go(items, '첫 실행'); print(json.dumps(tree(), ensure_ascii=False, indent=1)); assert n == list(range(7)), n
@@ -50,4 +50,15 @@ W = core.waiting(); print([(x['key'], core.amount(x['files']), x['t'], x['cap'])
 b = tree(); w = len(core.waiting()); r, n = go(items, '다시 실행'); assert set(n) <= {2, 3} and tree() == b and len(core.waiting()) == w, n
 new = dict(day=E, label='', cls=V, files=['새 영상.mp4']); chat = chat.replace('[교사다] [오후 2:00] 동영상', '[교사다] [오후 2:00] 동영상\n[교사다] [오후 2:30] 동영상'); r, n = go(items[:4] + [new] + items[4:], '이름 없는 동영상 하나 추가'); assert 4 in n and set(n) <= {2, 3, 4} and len(core.waiting()) == w + 1, n
 b = tree(); core.CONF['video'] = False; r, n = go([dict(day=D, label='KakaoTalk_20261223_160000123.mp4, 동영상', cls=V, files=['KakaoTalk_20261223_160000123.mp4'])] + items, '동영상 끔'); assert set(n) <= {3, 4} and tree() == b, n
+# 받은 폴더에 이미 있어서 새 파일이 생기지 않는 사진: 실패로 보지 않음
+core.CONF['video'] = True; core.save_settings(dict(core.CONF)); recv = os.path.join(docs, '카카오톡 받은 파일')
+if not os.path.isdir(recv): recv = os.path.join(real, 'Documents', '카카오톡 받은 파일')
+k = '20261223_170000111'; from PIL import Image; Image.new('RGB', (50, 50), '#123456').save(os.path.join(recv, 'KakaoTalk_%s_00.jpg' % k))
+r, n = go([dict(day=D, label='late', after='KakaoTalk_%s_00.jpg' % k, cls=P, files=ph(k, 1), nofile=True)] + items, '새 파일이 생기지 않음'); assert k in core.state()['done'] and core.state()['rooms'].get('시험방 하나')
+# 저장이 끝나지 않는 동영상이 맨 앞에 있어도 뒤의 사진은 받아서 정리하고, 세 번 안 되면 넘어감
+os.environ['KPS_IDLE'] = '6'; hang = dict(day=D, label='KakaoTalk_20261223_180000123.mp4, 동영상', cls=V, files=['KakaoTalk_20261223_180000123.mp4'], hang=True)
+one = dict(day=D, label='KakaoTalk_20261223_173000123_00.jpg', cls=P, files=ph('20261223_173000123', 1)); chat += '[교사나] [오후 5:30] 사진\n[교사나] [오후 5:30] 2-1(6교시) 별자리 관찰 수업\n'
+r, n = go([hang, one] + items, '끝나지 않는 동영상 1', True); assert 1 in n and '12.23 별자리 관찰 수업' in tree(), (n, tree())
+go([hang, one] + items, '끝나지 않는 동영상 2', True); go([hang, one] + items, '끝나지 않는 동영상 3'); assert core.state()['fail']['20261223_180000123'] == 3
+b = open(os.path.join(os.environ['TEMP'], 'fake.log'), encoding='utf-8').read(); go([hang, one] + items, '넘어간 뒤'); assert 'hang' not in open(os.path.join(os.environ['TEMP'], 'fake.log'), encoding='utf-8').read()
 print('OK')

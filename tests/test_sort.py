@@ -1,4 +1,4 @@
-import os,sys,shutil,json,tempfile,datetime as dt,hashlib
+import os,sys,glob,shutil,json,tempfile,datetime as dt,hashlib
 h=tempfile.mkdtemp(); os.environ['HOME']=os.environ['USERPROFILE']=h; sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','src'))
 if sys.stdout: sys.stdout.reconfigure(encoding='utf-8')
 # 이전 판 기록
@@ -56,6 +56,27 @@ assert F['12.23 우리 동네 이야기 수업']==['1-3_3교시_우리 동네 �
 assert not [f for v in F.values() for f in v if '교사' in f]; assert core.load()['20261223_102555899']['who']=='교사나'
 W=core.waiting(); print([(r['key'],core.person(r['who']),core.guess(r)) for r in W]); assert len(W)==4
 core.decide('20261222_143908107','함께 만드는 수업'); core.decide('20261222_152118336','함께 만드는 수업'); D_=sorted(os.listdir(T+'/12.22 함께 만드는 수업')); assert D_==['함께 만드는 수업_%02d.jpg'%i for i in range(1,16)],D_; core.skip('20261221_102122320'); assert len(core.waiting())==1
+# 이전 판 기록이 다른 방으로 적힌 묶음은 빠진 것으로 알리지 않음. 기록에 없는 것만 알림
+assert [m[1] for m in core.missing()]==['[시험방 둘] 12.22 17:00 교사차 사진 2장'], core.missing()
+st=core.state(); st['done']['20261222_170012345']={'n':1,'files':['a','b'],'room':'시험방 하나','kept':True}; f=open(core.STATE,'w',encoding='utf-8'); json.dump(st,f); f.close()
+assert core.missing()==[] and core.back([A,B])==['','']
+del st['done']['20261222_170012345']; f=open(core.STATE,'w',encoding='utf-8'); json.dump(st,f); f.close()
+class D0(dt.date):
+    today=classmethod(lambda c: c(2026,12,24))
+real=dt.date; dt.date=D0; assert core.back([A,B])==['','2026-12-22'], core.back([A,B]); dt.date=real
+# 한 묶음에서 막혀도 나머지는 정리하고, 만들다 만 파일을 남기지 않음
+ph(A,'20261223_140000111',1); ph(A,'20261223_141000111',1)
+p_=glob.glob(K+'/'+A+'/대화/*.txt')[0]; f=open(p_,'a',encoding='utf-8',newline=''); f.write('[교사가] [오후 2:00] 사진\r\n[교사가] [오후 2:00] 2-1(5교시) 막히는 과학 수업\r\n[교사나] [오후 2:10] 사진\r\n[교사나] [오후 2:10] 2-2(5교시) 되는 과학 수업\r\n[교사다] [오후 2:30] 사진\r\n'); f.close()
+cp=shutil.copyfile
+def bad(a,b):
+    cp(a,b)
+    if '막히는' in b: raise OSError('시험 오류')
+shutil.copyfile=bad; core.run(); shutil.copyfile=cp
+assert len(core.PROBLEMS)==1 and '막히는' in core.PROBLEMS[0] and core.LAST['up']==1, core.PROBLEMS
+assert os.listdir(T+'/12.23 막히는 과학 수업')==[] and len(os.listdir(T+'/12.23 되는 과학 수업'))==1
+core.run(); assert not core.PROBLEMS and os.listdir(T+'/12.23 막히는 과학 수업')==['2-1_5교시_막히는 과학 수업_01.jpg']
+# 설명 없는 오늘 사진: 예약 실행은 하루 기다리고, 버튼으로는 바로 정할 수 있음
+k0=dt.date.today().strftime('%Y%m%d')+'_090000111'; ph(A,k0,1); assert k0 not in [r['key'] for r in core.waiting()] and k0 in [r['key'] for r in core.waiting(True)]
 # 예약 판단
 D=dt.datetime; core.CONF.update(time='11:00',days=[0,1,2,3,4])
 st=core.state(); st['rooms']={A:'2026-12-24T11:00:30',B:'2026-12-23T11:01:00','_분류':'2026-12-24T11:01:00'}; f=open(core.STATE,'w',encoding='utf-8'); json.dump(st,f); f.close()

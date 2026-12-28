@@ -68,19 +68,34 @@ def drive():
 
 def missing():
     """대화의 '사진 N장'과 받은 사진을 대조. 방마다 사진을 받기 시작한 날부터 봄"""
-    out = []
-    for room in CONF['rooms']:
-        rd = roomdir(room); B = bundles(rd)
-        if not B or not glob.glob(os.path.join(rd, '대화', '대화_*.txt')): continue
-        first = min(B)[:8]; R = analyse_room(rd); used = {r['i'] for r in R.values()}
-        spare = {}                               # 받았지만 어느 글의 것인지 모르는 동영상은 그날 수만큼 받은 것으로 침
-        for r in R.values():
-            if r['i'] is None and is_video(r['files'][0]): spare[r['key'][:8]] = spare.get(r['key'][:8], 0) + 1
+    out = []; rds = {room: roomdir(room) for room in CONF['rooms']}
+    rds = {room: rd for room, rd in rds.items() if glob.glob(os.path.join(rd, '대화', '대화_*.txt'))}
+    RS = {room: analyse_room(rd) for room, rd in rds.items()}
+    # 받은 기록은 있는데 다른 방 것으로 적혔거나(설치 전 기록) 보관 폴더에 없는 묶음. 시각과 수가 맞으면 받은 것으로 침
+    paired = {k for R in RS.values() for k, r in R.items() if r['i'] is not None}; got = {}
+    for k, v in state().get('done', {}).items():
+        if k not in paired and v.get('files'): got.setdefault(k[:8], {})[k] = (max(len(v['files']), v.get('n') or 0), is_video(v['files'][0]))
+    for R in RS.values():
+        for k, r in R.items():
+            if k not in paired: got.setdefault(k[:8], {})[k] = (len(r['files']), is_video(r['files'][0]))
+    for room, rd in rds.items():
+        R = RS[room]
+        if not R: continue
+        first = min(R)[:8]; used = {r['i'] for r in R.values()}
         for i, x in enumerate(chat(rd)):
             if not (x['n'] and x['d'] >= first and i not in used and (CONF['video'] or not x['v'])): continue
-            if x['v'] and spare.get(x['d'], 0) > 0: spare[x['d']] -= 1; continue
-            out.append((x['d'], '[%s] %s.%s %02d:%02d %s %s' % (room, x['d'][4:6], x['d'][6:], x['t'] // 60, x['t'] % 60, person(x['who']), ('동영상 %d개' if x['v'] else '사진 %d장') % x['n'])))
+            day = got.get(x['d'], {})
+            hit = next((k for k, (n, v) in sorted(day.items()) if v == x['v'] and ((minute(k) is None and v) or (n == x['n'] and minute(k) is not None and abs(minute(k) - x['t']) <= 1))), None)
+            if hit: del day[hit]; continue
+            out.append((x['d'], '[%s] %s.%s %02d:%02d %s %s' % (room, x['d'][4:6], x['d'][6:], x['t'] // 60, x['t'] % 60, person(x['who']), ('동영상 %d개' if x['v'] else '사진 %d장') % x['n']), room))
     return out
+
+def back(rooms, days=7):
+    """방마다 빠진 것이 있는 가장 이른 날(최근 며칠 안). 다음 저장 때 그날부터 다시 확인"""
+    lim = (dt.date.today() - dt.timedelta(days=days)).strftime('%Y%m%d')
+    try: miss = [m for m in missing() if m[0] >= lim]
+    except Exception as x: log('빠진 것 확인 실패: %s' % x); miss = []
+    return [(lambda d: '%s-%s-%s' % (d[:4], d[4:6], d[6:]) if d else '')(min((m[0] for m in miss if m[2] == r), default='')) for r in rooms]
 
 def person(n):
     n = re.sub(r'\(.*?\)', '', n); n = re.sub(r'선생님.*$', '', n); return re.sub(r'[^가-힣A-Za-z0-9]', '', n) or '이름없음'
@@ -108,14 +123,20 @@ def bundles(rd):
         if m: B.setdefault(m[1], []).append(f)
     return B
 
+DONE = ('올림', '올리지 않음')
 def analyse():
     R = {}
     for room in CONF['rooms']:
         rd = roomdir(room)
         if not glob.glob(os.path.join(rd, '대화', '대화_*.txt')): continue
         for k, r in analyse_room(rd).items(): r['room'] = room; R.setdefault(k, r)
-    ALL = {room: chat(roomdir(room)) for room in {r['room'] for r in R.values()}}; N = named(ALL, load())
-    for r in R.values(): r['cands'] = cands(r, ALL, N)
+    # 후보 이름은 아직 정리하지 않은 것만 찾음 (기록이 쌓여도 느려지지 않게)
+    S = load(); todo = [r for k, r in R.items() if S.get(k, {}).get('status') not in DONE and not r['auto']]
+    if todo:
+        ALL = {room: chat(roomdir(room)) for room in {r['room'] for r in R.values()}}; N = named(ALL, S)
+        for r in todo:
+            d0 = dt.datetime.strptime(r['key'][:8], '%Y%m%d'); near = {(d0 + dt.timedelta(days=i)).strftime('%Y%m%d') for i in range(-3, 4)}
+            r['cands'] = cands(r, {a: [x for x in M if x['d'] == r['key'][:8]] for a, M in ALL.items()}, [x for x in N if x[0] in near])
     return dict(sorted(R.items()))
 
 def analyse_room(rd):
@@ -124,6 +145,7 @@ def analyse_room(rd):
     for k, fs in sorted(B.items(), key=lambda z: (minute(z[0]) is None, z[0])):
         t = minute(k); v = is_video(fs[0])
         c = [i for i, x in enumerate(M) if x['n'] == len(fs) and x['v'] == v and x['d'] == k[:8] and (t is None or abs(x['t'] - t) <= 1) and i not in used]
+        if t is not None and len(c) > 1: c = [i for i in c if M[i]['t'] == t] or c      # 앞뒤 1분에 수가 같은 글이 여럿이면 시각이 똑같은 것
         if t is None and sum(1 for q in B if q[:8] == k[:8] and minute(q) is None and is_video(B[q][0])) > 1: c = []
         R[k] = dict(key=k, files=fs, i=c[0] if len(c) == 1 else None, cap='', who=M[c[0]]['who'] if len(c) == 1 else '', t=t if t is not None else (M[c[0]]['t'] if len(c) == 1 else None))
         if len(c) == 1: used[c[0]] = k
@@ -236,8 +258,14 @@ def upload(r, name, head):
         if same: out.append(same[0]); continue
         ext = os.path.splitext(f)[1].lower()
         while glob.glob(glob.escape(os.path.join(d, '%s_%02d' % (pre, n))) + '.*'): n += 1
-        dst = os.path.join(d, '%s_%02d%s' % (pre, n, ext)); shutil.copyfile(f, dst)
-        if md5(dst) != h: raise RuntimeError('복사 확인 실패: ' + dst)
+        dst = os.path.join(d, '%s_%02d%s' % (pre, n, ext))
+        try:
+            shutil.copyfile(f, dst)
+            if md5(dst) != h: raise RuntimeError('복사 확인 실패: ' + dst)
+        except Exception:
+            try: os.remove(dst)            # 방금 만들다 만 파일만 지움 (n 은 비어 있던 번호)
+            except OSError: pass
+            raise
         out.append(dst); n += 1
     return out
 
@@ -251,33 +279,39 @@ def finish(S, r, name, head, how):
     S[r['key']] = dict(status='올림', folder=folder(r['key'], name), files=[os.path.basename(p) for p in out], md5=sorted(md5(f) for f in r['files']), who=person(r['who']), how=how, when=dt.datetime.now().isoformat('T', 'seconds')); save(S)
     log('정리함: %s <- %s %s (%s)' % (folder(r['key'], name), person(r['who']), amount(out), how))
 
+PROBLEMS = []; LAST = {}
 def run(plan=False):
+    PROBLEMS.clear(); LAST.update(up=0, hold=0)
     with Lock():
         S, R = load(), analyse(); today = dt.date.today().strftime('%Y%m%d'); hold = 0
         if not plan: drive()
         for k, r in R.items():
-            if S.get(k, {}).get('status') in ('올림', '올리지 않음'): continue
-            dup = already(S, r)
+            if S.get(k, {}).get('status') in DONE: continue
+            try: dup = already(S, r)
+            except OSError as x: PROBLEMS.append('%s 묶음을 읽지 못함: %s' % (k, x)); log('오류: ' + PROBLEMS[-1]); continue
             if dup:
                 if plan: print('중복  ', k, '=', dup)
                 else: S[k] = dict(status='올리지 않음', how='다른 방과 같은 사진 ' + dup, when=dt.datetime.now().isoformat('T', 'seconds')); save(S); log('다른 방과 같은 사진이라 건너뜀: ' + k)
                 continue
             if r['auto']:
                 if plan: print('올림  ', '[%s]' % r['room'], folder(k, r['auto'][0]), '|', r['auto'][1] + person(r['who']), amount(r['files']))
-                else: finish(S, r, r['auto'][0], r['auto'][1], '자동')
+                else:
+                    # 한 묶음에서 막혀도 나머지는 계속 정리
+                    try: finish(S, r, r['auto'][0], r['auto'][1], '자동'); LAST['up'] += 1
+                    except Exception as x: PROBLEMS.append('%s 을(를) 정리하지 못함: %s' % (folder(k, r['auto'][0]), x)); log('오류: ' + PROBLEMS[-1])
             else:
                 hold += 1
                 if plan: print('확인  ', k, '[%s]' % r['room'], person(r['who']), amount(r['files']), '| 설명:', r['cap'].replace('\n', ' ')[:40] or '없음', '| 추정:', guess(r) or '(비워 둠)', '| 후보:', r['cands'])
-        miss = missing()
+        LAST['hold'] = hold; miss = missing()
         for m in miss: log('빠진 것: ' + m[1])
         if not plan: log('이름이 필요한 사진·동영상 %d묶음' % hold)
         recent = [m for m in miss if m[0] >= (dt.date.today() - dt.timedelta(days=3)).strftime('%Y%m%d')]   # 오래된 것(기한 만료 등)은 기록만
         return [m[1] for m in recent]
 
-def waiting():
-    """설명 없는 묶음은 하루 기다린 뒤 묻기. 설명은 있는데 애매한 묶음은 바로 묻기"""
+def waiting(all=False):
+    """설명 없는 묶음은 하루 기다린 뒤 묻기. 설명은 있는데 애매한 묶음은 바로 묻기. all 이면 기다리지 않고 모두"""
     S, R = load(), analyse(); today = dt.date.today().strftime('%Y%m%d')
-    return [r for k, r in R.items() if S.get(k, {}).get('status') not in ('올림', '올리지 않음') and not r['auto'] and (r['cap'] or k[:8] < today)]
+    return [r for k, r in R.items() if S.get(k, {}).get('status') not in DONE and not r['auto'] and (all or r['cap'] or k[:8] < today)]
 
 def decide(key, name):
     with Lock():
