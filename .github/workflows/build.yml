@@ -15,7 +15,12 @@ jobs:
         with: { python-version: '3.12' }
       - run: python -m pip install --quiet pyinstaller pillow
       - name: 분류 시험
-        run: python tests/test_sort.py
+        run: |
+          python tests/test_sort.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_batch_regressions.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_rooms.py
       - name: 묶기
         run: pyinstaller --noconfirm --clean --onefile --windowed --name KakaoPhotoSorter --icon src/icon.ico --add-data "src/engine.ps1;." --paths src src/app.py
       - name: 묶은 파일 자체 점검
@@ -66,12 +71,18 @@ jobs:
         with: { python-version: '3.12' }
       - run: python -m pip install --quiet pillow
       - name: 이름 정하기 창 시험
-        run: python tests/test_names.py
+        run: |
+          python tests/test_names.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_window.py
       - name: 한국어 입력기 켜기
         shell: pwsh
         run: |
           $l = Get-WinUserLanguageList; $l.Add('ko-KR'); Set-WinUserLanguageList $l -Force; Get-WinUserLanguageList | Out-String
-      - run: python tests/test_ime.py
+      - run: |
+          python tests/test_ime.py
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_ime_window.py
   release:
     needs: [build, fake, ime]
     if: github.ref == 'refs/heads/main'

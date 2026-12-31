@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import core, update, ime
 
-NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.3.0'
+NAME = '카톡 사진 정리'; TASK = '카톡 사진 정리'; VERSION = '1.3.1'
 F = '맑은 고딕' if os.name == 'nt' else 'Noto Sans CJK KR'
 BG, INK, SUB, LINE, BLUE, RED = '#ffffff', '#1f2328', '#5f6771', '#d9dde2', '#1a5fb4', '#b3261e'
 DAYS = '월화수목금토일'
@@ -41,14 +41,20 @@ def collect(rooms, since='', on=None, ask=False):
         miss = core.run(); bad += core.PROBLEMS
         if not core.PROBLEMS: core.mark_sorted()
         say('활동별 정리 끝')
-        if miss: bad.append('받지 못한 사진이나 동영상이 있습니다 (다음 실행 때 다시 확인): ' + ', '.join(miss))   # 다음 날 실행이 전날부터 다시 훑음
+        if miss: bad.append(LOST + ' (다음 실행 때 다시 확인): ' + ', '.join(miss))   # 다음 날 실행이 전날부터 다시 훑음
     except Exception as x: core.log('오류: %s' % x); bad.append(str(x)); say('오류: %s' % x)
     return bad
 
+LOST = '받지 못한 사진이나 동영상이 있습니다'
+def report(bad):
+    """결과 화면의 글. 빠진 것이 있는 방은 다른 문제에 밀려 잘리지 않게 따로 적음"""
+    a, b = [x for x in bad if not x.startswith(LOST)], [x for x in bad if x.startswith(LOST)]
+    return '\n'.join((['문제가 있었습니다: ' + ' / '.join(a)[:300]] if a else []) + b)
 def sort_only():
     """카카오톡을 열지 않고 받아 둔 사진만 정리"""
     core.LAST.clear()
-    try: core.run(); return list(core.PROBLEMS)
+    try:
+        miss = core.run(); return core.PROBLEMS + ([LOST + " ('지금 저장하고 정리'를 누르면 다시 받습니다): " + ', '.join(miss)] if miss else [])
     except Exception as x: core.log('오류: %s' % x); return [str(x)]
 def summary():
     """이번에 정리한 결과 한 줄"""
@@ -251,21 +257,29 @@ def name_window(w, items=None, blank=False):
     def work(job, text):
         """뒤에서 정리하고, 끝나면 남은 것을 다시 보여 줌"""
         st['busy'] = True; chosen(); bl.config(state='disabled'); e.config(state='disabled'); cnt.config(text=text)
-        def done(res, err):
+        def done(res, err, late):
             if not t.winfo_exists(): return
             st['busy'] = False; bl.config(state='normal'); e.config(state='normal')
             if res is not None: st['items'] = res
             if err: messagebox.showerror('정리하지 못했습니다', str(err), parent=t)
+            if late: messagebox.showinfo(NAME, '%d묶음은 그 사이 다른 창이나 자동 실행에서 이미 처리되어 그대로 두었습니다.' % len(late), parent=t)
             show()
         def run(send):
-            bad = None
-            try: job(send)
+            bad = None; late = []
+            try: late = job(send)
             except Exception as x: core.log('오류: %s' % x); bad = x
-            return core.waiting(True), bad
-        background(t, run, lambda r, err: done(r[0] if r else None, err or (r and r[1])), lambda i: cnt.config(text='%s (%d번째)' % (text, i + 1)))
+            return core.waiting(True), bad, late
+        background(t, run, lambda r, err: done(r[0] if r else None, err or (r and r[1]), r[2] if r else []), lambda i: cnt.config(text='%s (%d번째)' % (text, i + 1)))
+    def settle():
+        """조합 중인 글자를 끝맺음. 끝맺는 사이 단추가 또 눌리면(두 번 누르기) 한 번만 받음"""
+        if st['busy'] or st.get('settling'): return False
+        st['settling'] = True
+        try: ime.commit(e)
+        finally: st['settling'] = False
+        return bool(t.winfo_exists())
     def ok():
-        if st['busy']: return
-        ime.commit(e); P = [r['key'] for r in picked()]; n = v.get()
+        if not settle(): return
+        P = [r['key'] for r in picked()]; n = v.get()
         if not P: messagebox.showwarning(NAME, '이름을 붙일 카드를 골라 주세요.', parent=t); return
         if not core.clean(n): messagebox.showwarning(NAME, '활동 이름을 넣어 주세요.', parent=t); return
         work(lambda send: core.decide_many(P, n, send), '%d묶음을 정리하는 중입니다' % len(P))
@@ -273,9 +287,9 @@ def name_window(w, items=None, blank=False):
         P = [r['key'] for r in picked()]
         if st['busy'] or not P: return
         if len(P) > 1 and not messagebox.askyesno(NAME, '고른 %d묶음을 정리하지 않고 목록에서 뺄까요?' % len(P), parent=t): return
-        ime.commit(e); work(lambda send: core.skip_many(P), '목록에서 빼는 중입니다')
+        if settle(): work(lambda send: core.skip_many(P), '목록에서 빼는 중입니다')
     def later():
-        if not st['busy']: ime.commit(e); st['later'].add(st['day']); show()
+        if settle(): st['later'].add(st['day']); show()
     def shut():
         if st['busy']: messagebox.showinfo(NAME, '정리하는 중입니다. 끝난 뒤 닫아 주세요.', parent=t)
         else: t.destroy()
@@ -301,8 +315,9 @@ def settings_window(w, first=False):
     nf = tk.Frame(m, bg=BG); nf.pack(fill='x', pady=(6, 0)); nv = tk.StringVar(); ne = ttk.Entry(nf, textvariable=nv, font=(F, 11)); ne.pack(side='left', fill='x', expand=True); ime.watch(ne)
     addn = lambda *_: (ime.commit(ne), add(nv.get()), nv.set('')); ttk.Button(nf, text='직접 추가', command=addn).pack(side='left', padx=(10, 0)); ne.bind('<Return>', addn)
     ttk.Button(bf, text='카톡에서 고르기', command=lambda: pick_rooms(t, add)).pack(fill='x'); ttk.Button(bf, text='빼기', command=lambda: [lb.delete(i) for i in reversed(lb.curselection())]).pack(fill='x', pady=(6, 0))
+    paths = []
     def path(title, hint, key):
-        head(title, hint); f = tk.Frame(m, bg=BG); f.pack(fill='x'); v = tk.StringVar(value=c[key]); pe = ttk.Entry(f, textvariable=v, font=(F, 10)); pe.pack(side='left', fill='x', expand=True); ime.watch(pe)
+        head(title, hint); f = tk.Frame(m, bg=BG); f.pack(fill='x'); v = tk.StringVar(value=c[key]); pe = ttk.Entry(f, textvariable=v, font=(F, 10)); pe.pack(side='left', fill='x', expand=True); ime.watch(pe); paths.append(pe)
         def go():
             d = filedialog.askdirectory(parent=t, title=title[3:], initialdir=v.get() if os.path.isdir(v.get()) else None)
             if d: v.set(os.path.normpath(d))
@@ -318,8 +333,8 @@ def settings_window(w, first=False):
     vv = tk.BooleanVar(value=c['video']); ttk.Checkbutton(m, text='동영상도 받기 (용량이 커서 시간과 드라이브 공간을 더 씁니다)', variable=vv).pack(anchor='w', pady=(10, 0))
     label(m, '실행하면 채팅방이 잠깐 열려 안 읽은 메시지가 읽음으로 바뀝니다. 메시지를 보내거나 지우지는 않습니다.', 9, SUB, wraplength=int(640 * K)).pack(fill='x', pady=(12, 0))
     def ok():
+        for x in (ne, *paths): ime.commit(x)              # 어느 칸에서 조합 중이었든 마지막 글자까지 넣은 뒤에 읽음
         n = dict(c, rooms=list(lb.get(0, 'end')), target=tv.get().strip(), keep=kv.get().strip(), auto=av.get(), video=vv.get(), days=[i for i in range(7) if dv[i].get()])
-        ime.commit(ne)
         if nv.get().strip(): add(nv.get()); n['rooms'] = list(lb.get(0, 'end'))
         e = check(n, hv.get(), mv.get())
         if e: messagebox.showwarning(NAME, e, parent=t); return
@@ -483,7 +498,7 @@ def main_window(w, open_names=False):
             if k == 'line': help_open(x[5:]) if x.startswith('HELP\t') else put(x)
             else:
                 busy.clear(); lock(False); refresh(); s = summary()
-                st.config(text=s if not x else '문제가 있었습니다: ' + ' / '.join(x)[:300] + '\n' + s, fg=INK if not x else RED)
+                st.config(text=s if not x else report(x) + '\n' + s, fg=INK if not x else RED)
                 if w.after_names and core.waiting(True): name_window(w); refresh()
                 return
         w.after(200, poll)
