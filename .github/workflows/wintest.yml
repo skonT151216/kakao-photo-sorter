@@ -1,0 +1,88 @@
+name: 윈도우 시험 (배포 없음)
+on: { push: { branches: ['test/1.3.1'] } }
+permissions: { contents: read }
+env: { PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' }
+defaults: { run: { shell: pwsh } }
+jobs:
+  unit:
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: python -m pip install --quiet pillow
+      - name: 환경
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          & { $o = Get-CimInstance Win32_OperatingSystem; "$($o.Caption) $($o.Version) build $($o.BuildNumber)"; python -VV; python -c "import tkinter,PIL;print('Tk',tkinter.Tcl().eval('info patchlevel'),'Pillow',PIL.__version__)"
+            powershell -NoProfile -Command '"Windows PowerShell $($PSVersionTable.PSVersion)"; $d=[Environment]::GetFolderPath("MyDocuments"); "문서 폴더 $d"; $v=Get-Volume -DriveLetter $d.Substring(0,1); "드라이브 $($v.DriveType) $($v.FileSystemType)"; "임시 폴더 $env:TEMP"; $t=Get-Volume -DriveLetter $env:TEMP.Substring(0,1); "임시 드라이브 $($t.DriveType) $($t.FileSystemType)"; "카카오톡 설치 $(Test-Path (Join-Path $env:LOCALAPPDATA Programs\Kakao)) 실행 $(@(Get-Process Kakao* -ErrorAction SilentlyContinue).Count)"' } *>&1 | Tee-Object out/env.txt
+      - name: PowerShell 5.1 문법
+        if: always()
+        shell: powershell
+        run: |
+          $e=$null;$t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\src\engine.ps1",[ref]$t,[ref]$e)
+          "PowerShell $($PSVersionTable.PSVersion) 문법 오류 $($e.Count)" | Tee-Object out/parse.txt; $e | ForEach-Object { $_.Message }; if ($e.Count) { exit 1 }
+      - { name: test_sort, if: always(), run: 'python tests/test_sort.py *>&1 | Tee-Object out/test_sort.txt; exit $LASTEXITCODE' }
+      - { name: test_batch_regressions, if: always(), run: 'python tests/test_batch_regressions.py *>&1 | Tee-Object out/test_batch.txt; exit $LASTEXITCODE' }
+      - { name: test_rooms, if: always(), run: 'python tests/test_rooms.py *>&1 | Tee-Object out/test_rooms.txt; exit $LASTEXITCODE' }
+      - { uses: actions/upload-artifact@v4, if: always(), with: { name: unit, path: out, retention-days: 14 } }
+  build:
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: python -m pip install --quiet pyinstaller pillow; New-Item -ItemType Directory -Force out | Out-Null
+      - run: pyinstaller --noconfirm --clean --onefile --windowed --name KakaoPhotoSorter --icon src/icon.ico --add-data "src/engine.ps1;." --paths src src/app.py
+      - name: 묶은 파일 자체 점검
+        run: |
+          $t = "$env:RUNNER_TEMP\self.txt"; $p = Start-Process dist\KakaoPhotoSorter.exe -ArgumentList '--selftest', $t -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw '점검이 끝나지 않음' }
+          Get-Content $t -Encoding UTF8 | Tee-Object out/selftest.txt; if ((Get-Content $t -Raw -Encoding UTF8) -ne 'OK') { throw '점검 실패' }
+      - { name: test_windows, run: 'python tests/test_windows.py dist/KakaoPhotoSorter.exe *>&1 | Tee-Object out/test_windows.txt; exit $LASTEXITCODE' }
+      - { name: test_update, run: 'python tests/test_update.py dist/KakaoPhotoSorter.exe *>&1 | Tee-Object out/test_update.txt; exit $LASTEXITCODE' }
+      - { uses: actions/upload-artifact@v4, if: always(), with: { name: build, path: out, retention-days: 14 } }
+  fake:
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { kind: [find, open, save] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: 문서 폴더가 이 컴퓨터 안인지
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $d = powershell -NoProfile -Command '[Environment]::GetFolderPath("MyDocuments")'; $v = Get-Volume -DriveLetter $d.Substring(0,1); "문서 폴더 $d, $($v.DriveType) $($v.FileSystemType)" | Tee-Object out/documents.txt
+          if ($d -notmatch '^[A-Z]:\\' -or $d -match 'OneDrive' -or $v.DriveType -ne 'Fixed') { throw '문서 폴더가 로컬이 아님' }
+      - run: python -m pip install --quiet pyinstaller pillow PySide6-Essentials
+      - name: 시험
+        run: |
+          $src = if ('${{ matrix.kind }}' -eq 'save') { 'tests/fake_room.py' } else { 'tests/fake_kakao.py' }
+          pyinstaller --noconfirm --onedir --windowed --name KakaoTalkUI --distpath fake $src
+          if ('${{ matrix.kind }}' -eq 'save') { python tests/test_save.py fake/KakaoTalkUI/KakaoTalkUI.exe *>&1 | Tee-Object out/test_save.txt } else { python tests/test_open.py fake/KakaoTalkUI/KakaoTalkUI.exe ${{ matrix.kind }} *>&1 | Tee-Object out/test_${{ matrix.kind }}.txt }
+          $rc = $LASTEXITCODE; Copy-Item "$env:USERPROFILE\KakaoPhotoSorter\*" out -Recurse -ErrorAction SilentlyContinue; exit $rc
+      - { uses: actions/upload-artifact@v4, if: always(), with: { name: 'fake-${{ matrix.kind }}', path: out, retention-days: 14 } }
+  gui:
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 12
+    env: { SHOT: '${{ github.workspace }}\out' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: python -m pip install --quiet pillow; New-Item -ItemType Directory -Force out | Out-Null
+      - { name: test_names, if: always(), run: 'python tests/test_names.py *>&1 | Tee-Object out/test_names.txt; exit $LASTEXITCODE' }
+      - { name: test_window, if: always(), run: 'python tests/test_window.py *>&1 | Tee-Object out/test_window.txt; exit $LASTEXITCODE' }
+      - name: 한국어 입력기 켜기
+        if: always()
+        run: $l = Get-WinUserLanguageList; $l.Add('ko-KR'); Set-WinUserLanguageList $l -Force; Get-WinUserLanguageList | Out-String | Tee-Object out/ime.txt
+      - { name: test_ime, if: always(), run: 'python tests/test_ime.py *>&1 | Tee-Object out/test_ime.txt; exit $LASTEXITCODE' }
+      - { name: test_ime_window, if: always(), run: 'python tests/test_ime_window.py *>&1 | Tee-Object out/test_ime_window.txt; exit $LASTEXITCODE' }
+      - { uses: actions/upload-artifact@v4, if: always(), with: { name: gui, path: out, retention-days: 14 } }

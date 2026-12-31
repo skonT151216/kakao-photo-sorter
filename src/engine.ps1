@@ -36,11 +36,13 @@ function Log($m) { $l = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $m; try { R
 # 값을 돌려주는 함수 안에서 쓰는 기록. 돌려주는 값에 섞이지 않게 화면에는 따로 내보냄
 function Say($m) { $l = Log $m; [Console]::Out.WriteLine($l); [Console]::Out.Flush() }
 # 상태: done = 묶음별 저장 기록
-$State = @{ rooms = @{}; done = @{}; fail = @{}; way = 0 }   # rooms = 방별 마지막 성공 시각, '_분류' = 드라이브 넣기 성공 시각
+#       번호가 같은 묶음이 다른 방에도 있으면 둘째 방 것은 '번호@방' 으로 적음
+$State = @{ rooms = @{}; done = @{}; fail = @{}; begin = @{}; way = 0 }   # rooms = 방별 마지막 성공 시각, '_분류' = 드라이브 넣기 성공 시각, begin = 방마다 확인을 시작한 첫날
 if (Test-Path $StateFile) {
   $j = [IO.File]::ReadAllText($StateFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
   if ($j.rooms) { foreach ($p in $j.rooms.PSObject.Properties) { $State.rooms[$p.Name] = [string]$p.Value } }
   if ($j.fail) { foreach ($p in $j.fail.PSObject.Properties) { $State.fail[$p.Name] = [int]$p.Value } }
+  if ($j.begin) { foreach ($p in $j.begin.PSObject.Properties) { $State.begin[$p.Name] = [string]$p.Value } }
   if ($j.way) { $State.way = [int]$j.way }
   foreach ($p in $j.done.PSObject.Properties) { $State.done[$p.Name] = @{ n = [int]$p.Value.n; files = @($p.Value.files); kept = [bool]$p.Value.kept; room = [string]$p.Value.room; item = [string]$p.Value.item } }
 }
@@ -348,16 +350,38 @@ function HashOf($path) { $f = Retry { [IO.File]::OpenRead($path) }; try { [BitCo
 $KeyRx = '^KakaoTalk_(?:Video_)?(\d{8})_(\d{9})(?=[_.])'
 $VideoRx = '\.(mp4|mov|avi|mkv|wmv|m4v|3gp|webm)$'
 function KeyOf($name) { if ($name -match $KeyRx) { $Matches[1] + '_' + $Matches[2] } }
-function LocalFiles($key) {
+# 받은 기록에 쓰는 이름. 그 번호를 다른 방이 이미 쓰고 있으면 '번호@방'
+function SlotOf($key) {
+  $own = "${key}@$RoomSafe"; if ($State.done[$own]) { return $own }
+  $g = $State.done[$key]; if (-not $g -or -not $g.room -or $g.room -eq $RoomSafe -or -not (Proven $g $key)) { return $key }
+  return $own
+}
+# 기록에 적힌 방이 정말 그 사진을 가졌는지. 설치 전 기록을 이어받은 것은 방이 틀릴 수 있어, 사진이 남아 있을 때만 그 방 것으로 봄
+function Proven($g, $key) {
+  if (-not $g.kept) { return [bool]@($g.files | Where-Object { $_ -and (Test-Path -LiteralPath $_) }).Count }
+  $d = Join-Path $Keep "$($g.room)\사진\$($key.Substring(0, 4))-$($key.Substring(4, 2))-$($key.Substring(6, 2))"
+  return [bool]@(Get-ChildItem -LiteralPath $d -File -Filter "KakaoTalk_${key}_*" -ErrorAction SilentlyContinue).Count
+}
+function Mine($key) { [bool]$State.done[(SlotOf $key)] }
+# 다른 방 것으로 적힌 파일과, 다른 방에서 받다가 등록하지 못한 파일. 이 방 것으로 쓰지 않음
+$Stray = @{}
+function Others {
+  $m = @{}; foreach ($g in $State.done.Values) { if ($g.room -and $g.room -ne $RoomSafe) { foreach ($f in $g.files) { if ($f) { $m[$f] = 1 } } } }
+  foreach ($f in $Stray.Keys) { if ($Stray[$f] -ne $RoomSafe) { $m[$f] = 1 } }
+  return $m
+}
+# $fresh = 이 방에서 방금 저장해 새로 생긴 파일. 번호를 다른 방과 함께 쓰는 묶음은 이것만 이 방 것으로 봄
+function LocalFiles($key, $fresh) {
   # (1) 같은 사본은 번호별로 하나만 셈
-  $seen = @{}
-  Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^KakaoTalk_(?:Video_)?${key}(?:_\d+)?(?: \(\d+\))?\.\w+$" } | Sort-Object { $_.Name.Length }, Name | ForEach-Object {
+  $seen = @{}; $not = Others; $shared = (SlotOf $key) -ne $key
+  Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^KakaoTalk_(?:Video_)?${key}(?:_\d+)?(?: \(\d+\))?\.\w+$" -and $(if ($shared) { $fresh -contains $_.FullName } else { -not $not[$_.FullName] -or $fresh -contains $_.FullName }) } | Sort-Object { $_.Name.Length }, Name | ForEach-Object {
     $no = if ($_.Name -match "${key}_(\d+)") { $Matches[1] } else { '00' }; if (-not $seen[$no]) { $seen[$no] = $_.FullName } }
   $seen.Keys | Sort-Object | ForEach-Object { $seen[$_] }
 }
-function Register($key, $n) {
-  $f = @(LocalFiles $key); if ($f.Count -lt $n) { return $false }
-  $State.done[$key] = @{ n = $n; files = $f; kept = $false; room = $RoomSafe; item = '' }; SaveState; return $true
+# 돌려주는 값: 기록에 쓴 이름. 파일이 모자라면 빈 글
+function Register($key, $n, $fresh) {
+  $f = @(LocalFiles $key $fresh); if ($f.Count -lt $n) { return '' }
+  $slot = SlotOf $key; $State.done[$slot] = @{ n = $n; files = $f; kept = $false; room = $RoomSafe; item = '' }; SaveState | Out-Null; return $slot
 }
 # 이름에 올라온 시각이 없는 파일(동영상): 날짜와 파일 이름으로 묶음 번호를 만들고, 내용이 이미 받은 것과 같으면 다시 등록하지 않음
 function RegisterOther($files, $day, $n) {
@@ -437,12 +461,16 @@ $kinds = @{}
 function Unit($it) { if ($it.video) { "동영상 $($it.n)개" } else { "사진 $($it.n)장" } }
 function ItemId($it) { '{0}|{1:yyyyMMdd}|{2}|{3}' -f $RoomSafe, $it.day, $(if ($it.video) { 'v' } else { 'p' }), $it.name }
 # 받지 못한 것을 세어 둠. 세 번 실행하는 동안 계속 안 되면(기한 만료 등) 더 붙잡지 않고 넘어감
+# 방마다 따로 셈. 1.3.0 까지는 묶음 번호만 적었으므로 그 기록도 이어서 셈
+function FailId($id) { if ($id.Contains('|')) { $id } else { "${id}@$RoomSafe" } }
+function FailCount($id) { $c = $State.fail[(FailId $id)]; if ($null -eq $c) { $c = $State.fail[$id] }; [int]$c }
 function Failed($id, $msg) {
   if ($failNow[$id]) { [void]$Warn.Add("사진 저장 실패: $msg"); return }
-  $failNow[$id] = 1; $State.fail[$id] = 1 + [int]$State.fail[$id]; SaveState
-  if ($State.fail[$id] -ge 3) { Say "건너뜀(세 번 실패): $msg" } else { [void]$Warn.Add("사진 저장 실패: $msg") }
+  $failNow[$id] = 1; $c = 1 + (FailCount $id); $State.fail[(FailId $id)] = $c; SaveState
+  if ($c -ge 3) { Say "건너뜀(세 번 실패): $msg" } else { [void]$Warn.Add("사진 저장 실패: $msg") }
 }
 function RecvList { $m = @{}; Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | ForEach-Object { $m[$_.Name] = "$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }; return $m }
+function NewFiles($had) { Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | Where-Object { $had[$_.Name] -ne "$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" -and $_.Extension -notin '.tmp', '.part', '.crdownload' } }
 # 화면을 내린 만큼을 앞뒤로 같은 항목의 자리를 견주어 구함. 알 수 없으면 $null
 function Shifted($a, $b) {
   $y = @{}; foreach ($h in $a.heads) { $y["h$($h.d)"] = $h.y }; foreach ($i in $a.items) { $y["$($i.rid)|$($i.name)"] = $i.r.Y }
@@ -473,16 +501,16 @@ function SavePhotos([datetime]$from, [bool]$video) {
     foreach ($it in $s.items) { if (-not $it.key -and $it.day) { $id = ItemId $it; $total[$id] = 1 + $total[$id] } }
     foreach ($it in $s.items) {
       if (-not $it.day -or $it.day -lt $from) { continue }
-      if ($it.video -ne $video) { if ($it.video -and -not ($it.key -and $State.done[$it.key])) { $script:SawVideo = $true }; continue }
+      if ($it.video -ne $video) { if ($it.video -and -not ($it.key -and (Mine $it.key))) { $script:SawVideo = $true }; continue }
       if ($it.key) {
         if (-not $it.ok -or $tried[$it.key]) { continue }
-        if ($State.done[$it.key]) { $tried[$it.key] = 1; continue }
+        if (Mine $it.key) { $tried[$it.key] = 1; continue }
         if (Register $it.key $it.n) { $tried[$it.key] = 1; Log "이미 받은 묶음 등록: $($it.key) $(Unit $it)"; continue }
-        $tried[$it.key] = 1; if ([int]$State.fail[$it.key] -ge 3) { continue }
+        $tried[$it.key] = 1; if ((FailCount $it.key) -ge 3) { continue }
         $want = $it; break
       }
       $id = ItemId $it; $pos = [int]$order[$id]; $order[$id] = $pos + 1
-      if (-not $it.ok -or [int]$State.fail[$id] -ge 3) { continue }
+      if (-not $it.ok -or (FailCount $id) -ge 3) { continue }
       $ay = $it.r.Y + $off; if (@($spots | Where-Object { [Math]::Abs($_.y - $ay) -lt 20 -and [Math]::Abs($_.x - $it.r.X) -lt 20 }).Count) { continue }
       # 그날 것이 모두 보이면 앞에서부터 (전체 - 전에 받은 수)개가 새 것. 일부만 보이면 전에 받은 것과 같은 것이 나올 때까지 받음
       $whole = @($s.heads | Where-Object { $_.d -eq $it.day }).Count -and @($s.heads | Where-Object { $_.d -lt $it.day }).Count
@@ -498,32 +526,34 @@ function SavePhotos([datetime]$from, [bool]$video) {
       $had = RecvList; $keys0 = @{}; foreach ($k in $State.done.Keys) { $keys0[$k] = 1 }
       try { $res = SaveOne $dw $want; $stuck = 0 }
       catch {
+        foreach ($f in @(NewFiles $had)) { $Stray[$f.FullName] = $RoomSafe }
         Failed $fid "$what $($_.Exception.Message)"; Recover $dw
         if (-not (Win '채팅방 서랍')) { throw '채팅방 서랍이 닫혀 중단함' }
         if (++$stuck -ge $(if ($video) { 2 } else { 4 })) { [void]$Warn.Add("사진 저장 실패: 잇따라 받지 못해 $(if ($video) { '동영상' } else { '사진' }) 받기를 멈춤"); break }
         continue
       }
       # 새로 생겼거나 내용이 바뀐 파일
-      $files = @(Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | Where-Object { $had[$_.Name] -ne "$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" -and $_.Extension -notin '.tmp', '.part', '.crdownload' })
+      $files = @(NewFiles $had); $new = @($files | ForEach-Object FullName)
       $keys = @($files | ForEach-Object { KeyOf $_.Name } | Where-Object { $_ } | Sort-Object -Unique)
       $got = ''
       if ($res.bad -eq 0) {
-        if ($want.key) { if (Register $want.key $want.n) { $got = $want.key } }
-        elseif ($keys.Count) { foreach ($k in $keys) { if ($State.done[$k] -or (Register $k 1)) { $got = $k } } }
+        if ($want.key) { $got = Register $want.key $want.n $new }
+        elseif ($keys.Count) { foreach ($k in $keys) { $x = if (Mine $k) { SlotOf $k } else { Register $k 1 $new }; if ($x) { $got = $x } } }
         elseif ($files.Count) { $got = RegisterOther @($files | ForEach-Object FullName) $want.day $want.n }
         elseif ($res.good) {
           # 저장했다는데 새 파일이 없으면 전에 받은 것. 저장한 뒤 뜬 이름으로 확인하고, 이름이 없으면 그날 받은 파일이 있는지 봄
           Start-Sleep -Milliseconds 500
           $nm = @((ScanDrawer $dw).items | Where-Object { [Math]::Abs($_.r.Y - $want.r.Y) -lt 20 -and [Math]::Abs($_.r.X - $want.r.X) -lt 20 -and $_.key }) | Select-Object -First 1
-          if ($nm) { if ($State.done[$nm.key] -or (Register $nm.key $nm.n)) { $got = $nm.key } }
-          elseif (@(Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name.Contains(('{0:yyyyMMdd}' -f $want.day)) -or $_.LastWriteTime.Date -eq $want.day -or $_.CreationTime.Date -eq $want.day }).Count) { $got = '-' }
+          $not = Others
+          if ($nm) { $got = if (Mine $nm.key) { SlotOf $nm.key } else { Register $nm.key $nm.n } }
+          elseif (@(Get-ChildItem -LiteralPath $RecvDir -File -ErrorAction SilentlyContinue | Where-Object { -not $not[$_.FullName] } | Where-Object { $_.Name.Contains(('{0:yyyyMMdd}' -f $want.day)) -or $_.LastWriteTime.Date -eq $want.day -or $_.CreationTime.Date -eq $want.day }).Count) { $got = '-' }
         }
       }
       if ($got) {
         if ($keys0[$got] -or $got -eq '-') { $dupe[$id] = 1; Log "전에 받은 것: $what" } else { Log "저장: $what $(@($files | ForEach-Object Name)[0])" }
-        if ($want.key -and $State.fail.ContainsKey($fid)) { $State.fail.Remove($fid); SaveState }
+        if ($want.key -and (FailCount $fid)) { $State.fail.Remove($fid); $State.fail.Remove((FailId $fid)); SaveState }
       }
-      else { Failed $fid "$what 성공 $($res.good) / 실패 $($res.bad) / 새 파일 $($files.Count)" }
+      else { foreach ($f in $new) { $Stray[$f] = $RoomSafe }; Failed $fid "$what 성공 $($res.good) / 실패 $($res.bad) / 새 파일 $($files.Count)" }
       if (-not $want.key -and $got -and $got -ne '-' -and -not $keys0[$got]) {
         # 저장한 뒤에도 이름이 뜨지 않는 것은 다음 실행 때 셀 수 있게 적어 둠
         Start-Sleep -Milliseconds 500
@@ -553,7 +583,7 @@ function KeepFiles {
   # 받은 사진을 보관 폴더에 방·날짜별로 복사
   $c = 0
   foreach ($key in @($State.done.Keys)) {
-    $g = $State.done[$key]; if ($g.kept) { continue }
+    $g = $State.done[$key]; if ($g.kept) { continue }; $no0 = ($key -split '@')[0]
     $day = $key.Substring(0, 4) + '-' + $key.Substring(4, 2) + '-' + $key.Substring(6, 2)
     $gone = @($g.files | Where-Object { -not (Test-Path -LiteralPath $_) })
     if ($gone.Count) { Log "주의: 받은 파일이 없어 보관하지 못함: $key" }
@@ -561,8 +591,8 @@ function KeepFiles {
       $i = 0
       foreach ($f in $g.files) {
         # 보관할 때는 이름을 KakaoTalk_묶음번호_순번 으로 맞춤
-        $leaf = Split-Path $f -Leaf; $no = if ($leaf -match "${key}_(\d+)") { $Matches[1] } else { '{0:D2}' -f $i }
-        CopyChecked $f (Join-Path $Keep "$($g.room)\사진\$day") "KakaoTalk_${key}_$no$([IO.Path]::GetExtension($leaf))"; $c++; $i++
+        $leaf = Split-Path $f -Leaf; $no = if ($leaf -match "${no0}_(\d+)") { $Matches[1] } else { '{0:D2}' -f $i }
+        CopyChecked $f (Join-Path $Keep "$($g.room)\사진\$day") "KakaoTalk_${no0}_$no$([IO.Path]::GetExtension($leaf))"; $c++; $i++
       }
     } catch { Log "주의: 보관 폴더에 넣지 못해 다음에 다시 함: $key $($_.Exception.Message)"; $script:code = 2; continue } }
     $g.kept = $true; SaveState
@@ -590,13 +620,19 @@ if ($ListRooms) {
   } catch { Log "오류 [방 목록]: $($_.Exception.Message)"; $code = 1 }
   $mutex.ReleaseMutex(); exit $code
 }
+# 확인을 시작할 날. 마지막 성공 전날, 성공한 적이 없으면 처음 해 본 날(일주일 안). 빠진 것이 있다는 날($bk)이 더 이르면 그날
+function StartDay($n, $bk) {
+  $d = $Today; if ($Since) { $d = [datetime]$Since } elseif ($State.rooms[$n]) { $d = ([datetime]$State.rooms[$n]).Date.AddDays(-1) } elseif ($State.begin[$n]) { $d = ([datetime]$State.begin[$n]).Date; if ($d -lt $Today.AddDays(-7)) { $d = $Today.AddDays(-7) } }
+  if ($bk -and [datetime]$bk -lt $d) { $d = [datetime]$bk }
+  return $d
+}
 $BackList = @("$Back".Split('|')); $ix = -1
 foreach ($n in $RoomList) {
   $opened = $false; $Warn.Clear(); $SawVideo = $false; $ix++
   try {
     UseRoom $n
-    $from = if ($Since) { [datetime]$Since } elseif ($State.rooms[$n]) { ([datetime]$State.rooms[$n]).Date.AddDays(-1) } else { $Today }
-    if ($State.rooms[$n] -and $ix -lt $BackList.Count -and $BackList[$ix]) { $bk = [datetime]$BackList[$ix]; if ($bk -lt $from) { $from = $bk } }
+    $from = StartDay $n $(if ($ix -lt $BackList.Count) { $BackList[$ix] })
+    if (-not $OpenOnly -and -not $State.begin[$n]) { $State.begin[$n] = '{0:yyyy-MM-dd}' -f $from; SaveState }
     Log ('시작 [{0}] - {1:yyyy-MM-dd} 이후 확인' -f $n, $from)
     $opened = @(OpenRoom)[-1]
     if ($OpenOnly) { Log "방 확인: $n"; continue }

@@ -7,7 +7,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 from PySide6.QtGui import QImage, QColor
 LOG = open(os.path.join(os.environ['TEMP'], 'fake.log'), 'w', encoding='utf-8', buffering=1); qInstallMessageHandler(lambda t, c, m: LOG.write(m + '\n'))
 RECV = os.path.join(os.environ['USERPROFILE'], 'Documents', '카카오톡 받은 파일'); os.makedirs(RECV, exist_ok=True)
-A = json.load(open(sys.argv[1], encoding='utf-8'))       # {chat, items:[{day,label,cls,files,n}]}
+A = json.load(open(sys.argv[1], encoding='utf-8'))       # {chat, items:[{day,label,cls,files,n}], room, tint}
+ROOM = A.get('room', '시험방 하나')
 class Api(QObject):
     exported = Signal()
     @Slot()
@@ -24,7 +25,7 @@ class Api(QObject):
             b, e = os.path.splitext(f); p = os.path.join(RECV, f); k = 0
             while os.path.exists(p): k += 1; p = os.path.join(RECV, '%s (%d)%s' % (b, k, e))
             if e == '.mp4': open(p, 'wb').write(f.encode() * 5000)
-            else: q = QImage(80, 60, QImage.Format_RGB32); q.fill(QColor((i * 50 + 20) % 255, j * 40 % 255, 90)); q.save(p, 'JPG' if e == '.jpg' else None)
+            else: q = QImage(80, 60, QImage.Format_RGB32); q.fill(QColor((i * 50 + 20) % 255, j * 40 % 255, A.get('tint', 90))); q.save(p, 'JPG' if e == '.jpg' else None)
         LOG.write('saved %d\n' % i); return len(it['files'])
 F = {
 'ControlButton.qml': '''import QtQuick
@@ -70,7 +71,7 @@ Window { id: main; visible: true; width: 400; height: 640; x: 10; y: 30; title: 
     Timer { id: tm; interval: 700; onTriggered: { var n = api.saveItem(drawer.sel); drawer.saved = drawer.saved.concat([drawer.sel]); if (n < 0) return; drawer.result = "저장 완료: " + n + "개 / 실패: 0개"; res.show() } }
     Window { id: res; visible: false; width: 300; height: 200; title: "저장 결과"; ControlButton { x: 268; onAct: res.close() } Lbl { y: 60; text: drawer.result } } } }'''}
 d = tempfile.mkdtemp()
-for n, t in F.items(): open(os.path.join(d, n), 'w', encoding='utf-8').write(t)
+for n, t in F.items(): open(os.path.join(d, n), 'w', encoding='utf-8').write(t.replace('시험방 하나', ROOM))
 g = QApplication(sys.argv); g.setQuitOnLastWindowClosed(False); e = QQmlApplicationEngine(); api = Api(); days = []
 for i, it in enumerate(A['items']):
     it['i'] = i
